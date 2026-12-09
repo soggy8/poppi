@@ -199,6 +199,13 @@ struct Setup {
     capturing: std::cell::Cell<bool>,
     voice_status: Label,
     autostart: CheckButton,
+    /// Take the chosen keys from other custom shortcuts (Albert's).
+    take_keys: CheckButton,
+    /// Those shortcuts' dconf paths, for the keys shown.
+    taken_from: RefCell<Vec<String>>,
+    /// Stop another launcher starting at login.
+    retire: CheckButton,
+    other_launcher: Option<(std::path::PathBuf, &'static str)>,
     wake_word: CheckButton,
     done: Button,
 }
@@ -309,6 +316,22 @@ impl Setup {
         // On for a fresh setup (no shortcut yet); afterwards what is set.
         autostart.set_active(shortcut::autostart_enabled() || shortcut::current().is_none());
         content.append(&autostart);
+        // Switching from another launcher: free its keys, stop starting it.
+        let take_keys = CheckButton::new();
+        take_keys.set_active(true);
+        take_keys.set_visible(false);
+        content.append(&take_keys);
+        let other_launcher = shortcut::other_launcher_autostart();
+        let retire = CheckButton::new();
+        if let Some((_, name)) = &other_launcher {
+            retire.set_label(Some(&format!(
+                "Stop starting {} when you log in (Poppi replaces it)",
+                utils::capitalize(name)
+            )));
+            retire.set_active(true);
+        }
+        retire.set_visible(other_launcher.is_some());
+        content.append(&retire);
 
         // ----- voice -----
         section(&content, "3. Voice");
@@ -366,6 +389,10 @@ impl Setup {
             capturing: std::cell::Cell::new(false),
             voice_status,
             autostart,
+            take_keys,
+            taken_from: RefCell::new(Vec::new()),
+            retire,
+            other_launcher,
             wake_word,
             done,
         });
@@ -601,6 +628,27 @@ impl Setup {
         if let Some(accel) = self.shortcut.borrow().as_deref() {
             if let Err(error) = shortcut::bind(accel, &shortcut::launch_command()) {
                 problems.push(format!("Could not set the shortcut: {}", error));
+            } else if self.take_keys.is_visible() && self.take_keys.is_active() {
+                if let Err(error) = shortcut::release(&self.taken_from.borrow()) {
+                    problems.push(format!("Could not free the shortcut: {}", error));
+                }
+            }
+        }
+        if let Some((path, name)) = &self.other_launcher {
+            if self.retire.is_active() {
+                match shortcut::disable_autostart_entry(path) {
+                    // It has no shortcut any more; end the running one too.
+                    Ok(()) if *name == "albert" && utils::has_command("albert") => {
+                        let _ = utils::spawn_detached(
+                            std::process::Command::new("albert").arg("quit"),
+                        );
+                    }
+                    Ok(()) => {}
+                    Err(error) => problems.push(format!(
+                        "Could not stop {} starting at login: {}",
+                        name, error
+                    )),
+                }
             }
         }
         if let Err(error) = updated.save() {
@@ -650,22 +698,40 @@ impl Setup {
         }
         let Some(accel) = pending else {
             self.shortcut_status.set_text("");
+            self.take_keys.set_visible(false);
             return;
         };
         let this = self.clone();
+        let keys_label = label.unwrap_or_default();
         glib::spawn_future_local(async move {
-            let clashes = gio::spawn_blocking(move || shortcut::clashes(&accel))
-                .await
-                .unwrap_or_default();
-            this.shortcut_status.set_text(&if clashes.is_empty() {
+            let (clashes, custom) = gio::spawn_blocking(move || {
+                (shortcut::clashes(&accel), shortcut::custom_clashes(&accel))
+            })
+            .await
+            .unwrap_or_default();
+            // Other custom shortcuts can be freed here; GNOME's own ones
+            // only in its settings.
+            let built_in: Vec<String> = clashes
+                .into_iter()
+                .filter(|clash| !custom.iter().any(|(_, name)| clash.starts_with(name.as_str())))
+                .collect();
+            this.shortcut_status.set_text(&if built_in.is_empty() {
                 String::new()
             } else {
                 format!(
                     "Also used by: {}. Both would react to it, so pick another combination \
                      or remove that shortcut in GNOME Settings → Keyboard.",
-                    clashes.join(", ")
+                    built_in.join(", ")
                 )
             });
+            let names: Vec<&str> = custom.iter().map(|(_, name)| name.as_str()).collect();
+            this.take_keys.set_label(Some(&format!(
+                "Take {} from {} (its shortcut stays in GNOME Settings, without keys)",
+                keys_label,
+                names.join(", ")
+            )));
+            this.take_keys.set_visible(!custom.is_empty());
+            *this.taken_from.borrow_mut() = custom.into_iter().map(|(path, _)| path).collect();
         });
     }
 
