@@ -1,6 +1,8 @@
-//! A small arithmetic evaluator: `+ - * / % ^`, parentheses, unary minus,
+//! A small arithmetic evaluator: `+ - * / % ^ !`, parentheses, unary minus,
 //! common functions and the constants `pi`, `e` and `tau`.
-//! `x`, `×` and `÷` are accepted as operators, so `3x4` works.
+//! `x`, `×` and `÷` are accepted as operators, so `3x4` works; so are
+//! `mod`, implicit multiplication (`2(3+4)`, `2pi`), functions without
+//! parentheses (`sqrt 16`), `1e3`, and parentheses left open while typing.
 
 pub struct Calculator;
 
@@ -59,6 +61,16 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             {
                 i += 1;
             }
+            // An exponent: 1e3, 2.5E-4 (but "2e" alone is 2 times e).
+            if matches!(chars.get(i), Some('e' | 'E')) {
+                let sign = usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
+                if chars.get(i + 1 + sign).is_some_and(|c| c.is_ascii_digit()) {
+                    i += 1 + sign;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            }
             let raw: String = chars[start..i].iter().collect();
             let clean: String = raw.chars().filter(|&ch| ch != '_').collect();
             let value = clean
@@ -81,12 +93,14 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 tokens.push(Token::Op('*'));
             } else if word == "of" {
                 tokens.push(Token::Of);
+            } else if word == "mod" {
+                tokens.push(Token::Op('m'));
             } else {
                 tokens.push(Token::Ident(word));
             }
         } else {
             let token = match c {
-                '+' | '-' | '/' | '%' | '^' => Token::Op(c),
+                '+' | '-' | '/' | '%' | '^' | '!' => Token::Op(c),
                 '*' => {
                     if chars.get(i + 1) == Some(&'*') {
                         i += 1;
@@ -125,6 +139,10 @@ impl Parser {
         token
     }
 
+    fn previous(&self) -> Option<&Token> {
+        self.pos.checked_sub(1).and_then(|i| self.tokens.get(i))
+    }
+
     fn peek_at(&self, offset: usize) -> Option<&Token> {
         self.tokens.get(self.pos + offset)
     }
@@ -150,7 +168,7 @@ impl Parser {
         let (mut value, mut single_percent) = self.unary_with_percent()?;
         loop {
             match self.peek().cloned() {
-                Some(Token::Op(op @ ('*' | '/' | '%'))) => {
+                Some(Token::Op(op @ ('*' | '/' | '%' | 'm'))) => {
                     self.pos += 1;
                     let (rhs, _) = self.unary_with_percent()?;
                     value = match op {
@@ -158,6 +176,18 @@ impl Parser {
                         '/' => value / rhs,
                         _ => value % rhs,
                     };
+                    single_percent = false;
+                }
+                // Implicit multiplication: 2(3+4), 2pi, (1+2)(3+4), (2)3.
+                // Two bare numbers ("2 3") stay an error.
+                Some(Token::LParen | Token::Ident(_)) => {
+                    let (rhs, _) = self.unary_with_percent()?;
+                    value *= rhs;
+                    single_percent = false;
+                }
+                Some(Token::Num(_)) if self.previous() == Some(&Token::RParen) => {
+                    let (rhs, _) = self.unary_with_percent()?;
+                    value *= rhs;
                     single_percent = false;
                 }
                 Some(Token::Of) => {
@@ -203,7 +233,11 @@ impl Parser {
     }
 
     fn power(&mut self) -> Result<f64, String> {
-        let base = self.primary()?;
+        let mut base = self.primary()?;
+        while self.peek() == Some(&Token::Op('!')) {
+            self.pos += 1;
+            base = factorial(base)?;
+        }
         if let Some(Token::Op('^')) = self.peek() {
             self.pos += 1;
             // Right associative, and binds tighter than unary minus on the left.
@@ -231,6 +265,12 @@ impl Parser {
                     }
                     self.expect_rparen()?;
                     apply_function(&name, &args)
+                } else if is_function(&name)
+                    && matches!(self.peek(), Some(Token::Num(_) | Token::Ident(_)))
+                {
+                    // sqrt 16, sin pi: the function applies to what follows.
+                    let argument = self.power()?;
+                    apply_function(&name, &[argument])
                 } else {
                     match name.as_str() {
                         "pi" => Ok(std::f64::consts::PI),
@@ -253,6 +293,23 @@ impl Parser {
     }
 }
 
+const FUNCTIONS: [&str; 19] = [
+    "sqrt", "abs", "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log", "log10", "log2",
+    "exp", "floor", "ceil", "round", "min", "max", "cbrt",
+];
+
+fn is_function(name: &str) -> bool {
+    FUNCTIONS.contains(&name)
+}
+
+/// `n!` for whole numbers up to 170 (larger ones overflow).
+fn factorial(n: f64) -> Result<f64, String> {
+    if n < 0.0 || n.fract() != 0.0 || n > 170.0 {
+        return Err("Factorial needs a whole number from 0 to 170".to_string());
+    }
+    Ok((1..=n as u32).map(f64::from).product())
+}
+
 fn apply_function(name: &str, args: &[f64]) -> Result<f64, String> {
     let unary = |f: fn(f64) -> f64| {
         if args.len() == 1 {
@@ -263,6 +320,7 @@ fn apply_function(name: &str, args: &[f64]) -> Result<f64, String> {
     };
     match name {
         "sqrt" => unary(f64::sqrt),
+        "cbrt" => unary(f64::cbrt),
         "abs" => unary(f64::abs),
         "sin" => unary(f64::sin),
         "cos" => unary(f64::cos),
@@ -285,9 +343,15 @@ fn apply_function(name: &str, args: &[f64]) -> Result<f64, String> {
 
 impl Calculator {
     pub fn evaluate(expression: &str) -> Result<f64, String> {
-        let tokens = tokenize(expression)?;
+        let mut tokens = tokenize(expression)?;
         if tokens.is_empty() {
             return Err("Empty expression".to_string());
+        }
+        // Close parentheses left open, so "(1+2" shows 3 while typing.
+        let open = tokens.iter().filter(|t| **t == Token::LParen).count();
+        let closed = tokens.iter().filter(|t| **t == Token::RParen).count();
+        if open > closed {
+            tokens.extend(std::iter::repeat_n(Token::RParen, open - closed));
         }
         let mut parser = Parser { tokens, pos: 0 };
         let value = parser.expr()?;
@@ -304,8 +368,16 @@ impl Calculator {
     /// number. A bare number such as "2048" stays an app search.
     pub fn is_calculation(query: &str) -> bool {
         let has_number = query.chars().any(|c| c.is_ascii_digit());
-        let has_operator = query.chars().any(|c| "+-*/×÷xX^%()".contains(c));
-        has_number && has_operator
+        let has_operator = query.chars().any(|c| "+-*/×÷xX^%()!".contains(c))
+            || query.to_lowercase().contains(" mod ");
+        // A function by name: "sqrt 16", "ln(e)", "sin(pi/2)".
+        let lower = query.trim_start().to_lowercase();
+        let starts_with_function = FUNCTIONS.iter().any(|f| {
+            lower
+                .strip_prefix(f)
+                .is_some_and(|rest| rest.starts_with('(') || rest.starts_with(' ') && has_number)
+        });
+        (has_number && has_operator) || starts_with_function
     }
 
     pub fn format_result(result: f64) -> String {
@@ -315,8 +387,17 @@ impl Calculator {
         let text = format!("{:.10}", result);
         let trimmed = text.trim_end_matches('0').trim_end_matches('.');
         if trimmed == "0" || trimmed == "-0" || result.abs() >= 1e15 {
-            // Too small or too large for fixed notation.
-            format!("{:e}", result)
+            // Too small or too large for fixed notation: ten significant
+            // digits, without trailing zeros (1.2193263111e17).
+            let text = format!("{:.9e}", result);
+            match text.split_once('e') {
+                Some((mantissa, exponent)) if mantissa.contains('.') => format!(
+                    "{}e{}",
+                    mantissa.trim_end_matches('0').trim_end_matches('.'),
+                    exponent
+                ),
+                _ => text,
+            }
         } else {
             trimmed.to_string()
         }
@@ -373,14 +454,43 @@ mod tests {
     fn errors() {
         assert!(Calculator::evaluate("1/0").is_err());
         assert!(Calculator::evaluate("2+").is_err());
-        assert!(Calculator::evaluate("(2+3").is_err());
+        assert!(Calculator::evaluate("(2+3)(").is_err());
+        assert!(Calculator::evaluate("4!!!").is_err());
+        assert!(Calculator::evaluate("2.5!").is_err());
         assert!(Calculator::evaluate("gtk4-demo").is_err());
         assert!(Calculator::evaluate("2 3").is_err());
         assert!(Calculator::evaluate("").is_err());
     }
 
     #[test]
+    fn qalculate_style_input() {
+        assert_eq!(eval("5!"), 120.0);
+        assert_eq!(eval("3!^2"), 36.0);
+        assert_eq!(eval("1e3"), 1000.0);
+        assert_eq!(eval("2.5E-1"), 0.25);
+        assert!((eval("2e") - 2.0 * std::f64::consts::E).abs() < 1e-12);
+        assert_eq!(eval("2(3+4)"), 14.0);
+        assert_eq!(eval("(1+2)(3+4)"), 21.0);
+        assert_eq!(eval("(2)3"), 6.0);
+        assert!((eval("2pi") - std::f64::consts::TAU).abs() < 1e-12);
+        assert_eq!(eval("7 mod 3"), 1.0);
+        assert_eq!(eval("sqrt 16"), 4.0);
+        assert_eq!(eval("sqrt 16 + 9"), 13.0);
+        assert_eq!(eval("ln(e)"), 1.0);
+        assert_eq!(eval("cbrt(27)"), 3.0);
+        // Left open while typing.
+        assert_eq!(eval("(1+2"), 3.0);
+        assert_eq!(eval("2*(3+(4"), 14.0);
+    }
+
+    #[test]
     fn detection() {
+        assert!(Calculator::is_calculation("5!"));
+        assert!(Calculator::is_calculation("sqrt 16"));
+        assert!(Calculator::is_calculation("ln(e)"));
+        assert!(Calculator::is_calculation("7 mod 3"));
+        assert!(!Calculator::is_calculation("sqrt"));
+        assert!(!Calculator::is_calculation("logseq"));
         assert!(Calculator::is_calculation("2+2"));
         assert!(Calculator::is_calculation("sqrt(16)"));
         assert!(!Calculator::is_calculation("2048"));
@@ -394,6 +504,10 @@ mod tests {
         assert_eq!(Calculator::format_result(1.0 / 3.0), "0.3333333333");
         assert_eq!(Calculator::format_result(-12.0), "-12");
         assert_eq!(Calculator::format_result(1e-12), "1e-12");
+        assert_eq!(
+            Calculator::format_result(123456789.0 * 987654321.0),
+            "1.219326311e17"
+        );
     }
 
     #[test]

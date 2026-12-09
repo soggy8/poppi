@@ -300,6 +300,44 @@ pub struct Rates {
     per_euro: HashMap<String, f64>,
 }
 
+/// Currencies the ECB does not publish that are held at a fixed rate to
+/// the euro (by law, a currency board, or the central bank's peg).
+const PEGGED_TO_EURO: [(&str, f64); 8] = [
+    ("mkd", 61.495),
+    ("bam", 1.95583),
+    ("bgn", 1.95583),
+    ("hrk", 7.5345),
+    ("xof", 655.957),
+    ("xaf", 655.957),
+    ("cve", 110.265),
+    ("xpf", 119.33174),
+];
+
+/// A currency's ISO code from the code itself, a symbol or a common name:
+/// `eur`, `€`, `euros`, `denars`.
+pub fn currency_code(name: &str) -> Option<String> {
+    let code = match name.trim_end_matches('s') {
+        "€" | "euro" => "eur",
+        "$" | "dollar" | "us$" | "usd$" => "usd",
+        "£" | "pound" | "quid" => "gbp",
+        "¥" | "yen" => "jpy",
+        "denar" | "den" | "ден" | "денар" | "денари" => "mkd",
+        "dinar" => "rsd",
+        "lek" => "all",
+        "franc" | "chf" => "chf",
+        "kuna" => "hrk",
+        "forint" => "huf",
+        "zloty" | "złoty" | "zł" => "pln",
+        "lira" | "₺" => "try",
+        "ruble" | "rouble" | "₽" => "rub",
+        "rupee" | "₹" => "inr",
+        "krona" | "krone" | "kronor" => return None,
+        _ if name.len() == 3 && name.chars().all(|c| c.is_ascii_lowercase()) => name,
+        _ => return None,
+    };
+    Some(code.to_string())
+}
+
 const RATES_URL: &str = "https://api.frankfurter.dev/v1/latest?base=EUR";
 const RATES_MAX_AGE_SECS: u64 = 12 * 3600;
 
@@ -326,11 +364,23 @@ impl Rates {
         })
     }
 
+    /// Units of `code` per euro: published, or fixed for pegged currencies.
+    fn per_euro(&self, code: &str) -> Option<f64> {
+        self.per_euro.get(code).copied().or_else(|| {
+            PEGGED_TO_EURO
+                .iter()
+                .find(|(pegged, _)| *pegged == code)
+                .map(|(_, rate)| *rate)
+        })
+    }
+
     pub fn convert(&self, request: &Request) -> Option<String> {
-        let from = self.per_euro.get(&request.from)?;
-        let to = self.per_euro.get(&request.to)?;
+        let from_code = currency_code(&request.from)?;
+        let to_code = currency_code(&request.to)?;
+        let from = self.per_euro(&from_code)?;
+        let to = self.per_euro(&to_code)?;
         let value = request.amount / from * to;
-        Some(format!("{:.2} {}", value, request.to.to_uppercase()))
+        Some(format!("{} {}", format_money(value), to_code.to_uppercase()))
     }
 
     fn cache_path() -> Option<PathBuf> {
@@ -372,13 +422,27 @@ impl Rates {
     }
 }
 
-/// True when both names look like currency codes rather than units.
+/// True when both names look like currencies rather than units.
 pub fn looks_like_currency(request: &Request) -> bool {
-    let is_code = |name: &str| name.len() == 3 && name.chars().all(|c| c.is_ascii_lowercase());
-    is_code(&request.from)
-        && is_code(&request.to)
+    currency_code(&request.from).is_some()
+        && currency_code(&request.to).is_some()
         && lookup(&request.from).is_none()
         && lookup(&request.to).is_none()
+}
+
+/// Two decimals with thousands separated: `12,345.60`.
+fn format_money(value: f64) -> String {
+    let text = format!("{:.2}", value.abs());
+    let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
+    let mut grouped = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    let sign = if value < 0.0 && text != "0.00" { "-" } else { "" };
+    format!("{}{}.{}", sign, grouped, cents)
 }
 
 #[cfg(test)]
@@ -461,6 +525,21 @@ mod tests {
             "25.00 USD"
         );
         assert_eq!(rates.convert(&parse("10 xyz to usd").unwrap()), None);
+
+        // Pegged currencies the ECB does not publish, and common names.
+        assert_eq!(
+            rates.convert(&parse("10 eur to mkd").unwrap()).unwrap(),
+            "614.95 MKD"
+        );
+        let denars = parse("1000 denars in euro").unwrap();
+        assert!(looks_like_currency(&denars));
+        assert_eq!(rates.convert(&denars).unwrap(), "16.26 EUR");
+        assert_eq!(
+            rates.convert(&parse("100000 usd to mkd").unwrap()).unwrap(),
+            "4,919,600.00 MKD"
+        );
+        assert_eq!(format_money(-1234.5), "-1,234.50");
+        assert_eq!(format_money(999.999), "1,000.00");
 
         // Three-letter unit names are units, not currencies.
         assert!(!looks_like_currency(&parse("5 cup in tsp").unwrap()));
