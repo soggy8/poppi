@@ -56,25 +56,89 @@ With no option, shows the launcher, or toggles it if it is already running.
 
 Options:
   --daemon       Start in the background without opening the window
+  --settings     Open the settings window
+  --setup        Open the setup (AI service, shortcut, voice)
   --quit         Stop the instance running in the background
   -V, --version  Print the version
   -h, --help     Print this help";
 
-/// Ask a running instance to exit. Works from a second process because
-/// GApplication exports the primary instance's actions over D-Bus.
-fn quit_running_instance() -> glib::ExitCode {
-    let app = Application::builder().application_id(APP_ID).build();
-    if let Err(e) = app.register(gio::Cancellable::NONE) {
-        eprintln!("Could not reach the session bus: {}", e);
-        return glib::ExitCode::FAILURE;
+/// What the command line asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    /// Show the launcher, or hide it when it is showing.
+    Toggle,
+    Daemon,
+    Settings,
+    Setup,
+    Quit,
+}
+
+impl Command {
+    /// The action a running instance exports for this command.
+    fn action(self) -> Option<&'static str> {
+        match self {
+            Command::Settings => Some("settings"),
+            Command::Setup => Some("setup"),
+            Command::Quit => Some("quit"),
+            Command::Toggle | Command::Daemon => None,
+        }
     }
-    if app.is_remote() {
-        app.activate_action("quit", None);
-        println!("Poppi Launcher stopped.");
-    } else {
-        println!("Poppi Launcher is not running.");
+}
+
+/// Run `action` in the instance already running, over D-Bus, without
+/// becoming an application ourselves. `Ok(false)` when none is running.
+fn activate_remote_action(action: &str) -> Result<bool, String> {
+    let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| format!("Could not reach the session bus: {}", e))?;
+    let object_path = format!("/{}", APP_ID.replace('.', "/"));
+    let parameters = (
+        action,
+        Vec::<glib::Variant>::new(),
+        std::collections::HashMap::<String, glib::Variant>::new(),
+    )
+        .to_variant();
+    match connection.call_sync(
+        Some(APP_ID),
+        &object_path,
+        "org.gtk.Actions",
+        "Activate",
+        Some(&parameters),
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        2000,
+        gio::Cancellable::NONE,
+    ) {
+        Ok(_) => Ok(true),
+        Err(e)
+            if e.matches(gio::DBusError::ServiceUnknown)
+                || e.matches(gio::DBusError::NameHasNoOwner) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e.to_string()),
     }
-    glib::ExitCode::SUCCESS
+}
+
+/// True when another process already owns the application's bus name.
+fn instance_running() -> bool {
+    let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return false;
+    };
+    connection
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            Some(&(APP_ID,).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )
+        .ok()
+        .and_then(|reply| reply.get::<(bool,)>())
+        .is_some_and(|(owned,)| owned)
 }
 
 /// Reload the config whenever its file changes on disk, so hand edits apply
@@ -107,7 +171,7 @@ fn watch_config(config: &Rc<RefCell<Config>>) -> Option<gio::FileMonitor> {
 
 fn main() -> glib::ExitCode {
     started();
-    let daemon = match std::env::args().nth(1).as_deref() {
+    let command = match std::env::args().nth(1).as_deref() {
         Some("--version" | "-V") => {
             println!("poppi_launcher {}", env!("CARGO_PKG_VERSION"));
             return glib::ExitCode::SUCCESS;
@@ -116,14 +180,38 @@ fn main() -> glib::ExitCode {
             println!("{}", HELP);
             return glib::ExitCode::SUCCESS;
         }
-        Some("--quit") => return quit_running_instance(),
-        Some("--daemon") => true,
+        Some("--quit") => Command::Quit,
+        Some("--daemon") => Command::Daemon,
+        Some("--settings") => Command::Settings,
+        Some("--setup") => Command::Setup,
         Some(other) => {
             eprintln!("Unknown option: {}\n\n{}", other, HELP);
             return glib::ExitCode::FAILURE;
         }
-        None => false,
+        None => Command::Toggle,
     };
+    let daemon = command == Command::Daemon;
+
+    // Only one copy runs in the background.
+    if daemon && instance_running() {
+        return glib::ExitCode::SUCCESS;
+    }
+
+    // Settings, setup and quit go to a running instance if there is one.
+    if let Some(action) = command.action() {
+        match activate_remote_action(action) {
+            Ok(true) => return glib::ExitCode::SUCCESS,
+            Ok(false) if command == Command::Quit => {
+                println!("Poppi Launcher is not running.");
+                return glib::ExitCode::SUCCESS;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("{}", error);
+                return glib::ExitCode::FAILURE;
+            }
+        }
+    }
 
     // No config file yet: the first time Poppi is opened, show the setup.
     let first_run = Cell::new(!Config::config_path().exists());
@@ -145,6 +233,19 @@ fn main() -> glib::ExitCode {
         let app_for_quit = app.clone();
         quit.connect_activate(move |_, _| app_for_quit.quit());
         app.add_action(&quit);
+        // `--settings` and `--setup` from a second process.
+        let settings = gio::SimpleAction::new("settings", None);
+        let (app_for_settings, config_for_settings) = (app.clone(), startup_config.clone());
+        settings.connect_activate(move |_, _| {
+            settings::SettingsWindow::open(&app_for_settings, config_for_settings.clone());
+        });
+        app.add_action(&settings);
+        let setup_action = gio::SimpleAction::new("setup", None);
+        let (app_for_setup, config_for_setup) = (app.clone(), startup_config.clone());
+        setup_action.connect_activate(move |_, _| {
+            setup::open(&app_for_setup, config_for_setup.clone());
+        });
+        app.add_action(&setup_action);
 
         // Follow the desktop when it switches between light and dark.
         let config_for_scheme = startup_config.clone();
@@ -162,11 +263,16 @@ fn main() -> glib::ExitCode {
         }
     });
 
-    let skip_initial_show = Cell::new(daemon);
+    // What the first activation does in a newly started instance; later
+    // ones (forwarded from other processes) toggle the launcher.
+    let initial = Cell::new(Some(command));
     app.connect_activate(move |app| {
-        if skip_initial_show.replace(false) {
+        let first = initial.take();
+        if first == Some(Command::Daemon) {
             ui::warm_up(app, &config, config_error.as_deref());
-        } else if first_run.replace(false) {
+        } else if first == Some(Command::Settings) {
+            settings::SettingsWindow::open(app, config.clone());
+        } else if first == Some(Command::Setup) || first_run.replace(false) {
             setup::open(app, config.clone());
         } else {
             ui::activate(app, &config, config_error.as_deref());

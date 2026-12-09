@@ -107,6 +107,9 @@ By default the process keeps running in the background after the window closes, 
 
 ```
 poppi_launcher            show or toggle the launcher
+poppi_launcher --daemon   start in the background without showing it (used at login)
+poppi_launcher --settings open the settings window
+poppi_launcher --setup    open the setup: AI service, shortcut (can take it over from Albert), voice
 poppi_launcher --quit     stop the background instance (do this after installing a new build)
 poppi_launcher --version
 ```
@@ -120,11 +123,11 @@ The chip on the right of the search bar names the mode your text is in, and the 
 | Enter | Run the highlighted item |
 | Alt+1 … Alt+9 | Run the first to ninth result directly |
 | Ctrl+Enter | For a file: open its folder instead |
-| Up / Down, Tab / Shift+Tab | Move through results (the list scrolls) |
+| Up / Down, Tab / Shift+Tab, Ctrl+N / Ctrl+P | Move through results (the list scrolls) |
 | Page Up / Page Down | Move a page at a time |
 | Left / Right | Also move in the emoji grid |
 | Tab | While typing a path: complete it with the highlighted entry |
-| Alt+Up / Alt+Down | Step through past queries |
+| Alt+Up / Alt+Down | Step through past queries (Up alone does it on an empty bar) |
 | Ctrl+Shift+C | In an AI conversation: copy the latest fenced code block |
 | Escape / Ctrl+C | While AI is answering: stop generation without closing |
 | Backspace on an empty bar | Leave an AI conversation |
@@ -136,6 +139,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
 
 1. **Applications** (default): just type. `firefox`, `code`, `vsc` (initials), `frfx` (typo-tolerant)
    - With an empty bar, the apps you use most are listed immediately.
+   - Poppi learns what you pick for what you type: if `te` + Enter is how you open kitty, kitty comes first for `te` and `t` from then on.
    - Installed apps are monitored via GIO so newly installed or removed desktop entries appear automatically.
    - Apps always win over commands with the same name.
    - If nothing matches, web searches are offered.
@@ -146,11 +150,12 @@ The chip on the right of the search bar names the mode your text is in, and the 
 
 3. **Window Switcher**: `sw` or `switch`, optionally followed by a filter. `sw kit`
 
-4. **Calculator**: `2+2`, `10*5-3`, `(5+3)*2`, `2^10`, `3x4`, `sqrt(2)`, `max(3, 7)`, `2*pi`
-   - Operators: `+ - * / % ^`, with `x`, `×` and `÷` as aliases
-   - Functions: `sqrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`
+4. **Calculator**: `2+2`, `10*5-3`, `(5+3)*2`, `2^10`, `3x4`, `sqrt(2)`, `max(3, 7)`, `2*pi`, `5!`, `2(3+4)`, `7 mod 3`, `100 + 20%`
+   - Operators: `+ - * / % ^ !` and `mod`, with `x`, `×` and `÷` as aliases; `2pi` and `2(3+4)` multiply
+   - Functions: `sqrt cbrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`, with or without parentheses (`sqrt 16`)
+   - Parentheses still open while you type are closed for the result: `(1+2` shows 3.
    - **Units**: `5 km in miles`, `10 cm to in`, `2 gb in mb`, `90 min in h`, `100 km/h in mph`, `100 f to c`. Length, mass, volume, data, time, speed, area and temperature.
-   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
+   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`, `1000 denars in euro`. Codes, symbols (`€`, `$`, `£`) and common names work. Currencies held at a fixed rate to the euro that the ECB does not publish (MKD, BAM, BGN, XOF, XAF, …) use that rate. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
 
 5. **Ask AI**: anything ending in `?`, starting with `ask ` or `ai `, or prefixed with a configured model name (`sonnet `, `llama `, `gemini `, `codex `, …). See below.
 
@@ -158,7 +163,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
 
 7. **Clipboard**: `clip`, `cb` or `clipboard`, optionally with a filter. Enter copies the entry again.
    - Kept in memory only, never written to disk.
-   - On GNOME Wayland an application can only read the clipboard while it has focus, so what gets remembered is whatever was on the clipboard each time the launcher was open. On X11 every copy is recorded.
+   - On GNOME Wayland an application can only read the clipboard while it has focus, so what gets remembered is whatever was on the clipboard each time the launcher was open. With the [Clipboard Indicator](https://extensions.gnome.org/extension/779/clipboard-indicator/) extension installed, its history is merged in, so everything you copy shows up. On X11 every copy is recorded.
 
 8. **System**: `lock`, `suspend` (or `sleep`), `log out`, `restart` (or `reboot`), `power off` (or `shutdown`). On GNOME, the ones that end your session show GNOME's own confirmation dialog; elsewhere the launcher asks for a second Enter.
 

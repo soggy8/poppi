@@ -147,8 +147,14 @@ pub fn apply(config: &Config) {
         return;
     };
     let dark = is_dark(config);
-    // Stock widgets (the settings window, popovers) follow the same mode.
+    // Stock widgets (the settings window, popovers) follow the same mode,
+    // drawn by GTK's own theme: third-party themes often lack a working
+    // dark variant (or have its colours overridden by a desktop's colour
+    // sync), and the launcher is designed and tested against Adwaita.
     if let Some(settings) = gtk::Settings::default() {
+        if std::env::var_os("GTK_THEME").is_none() {
+            settings.set_gtk_theme_name(Some("Adwaita"));
+        }
         settings.set_gtk_application_prefer_dark_theme(dark);
     }
     PROVIDER.with(|provider| {
