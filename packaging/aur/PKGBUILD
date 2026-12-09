@@ -4,7 +4,7 @@
 # verified on Arch: build it with `makepkg -si` in this directory and
 # report what needs adjusting.
 pkgname=poppi-launcher-git
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Fast application launcher for GNOME: apps, files, windows, calculator, emoji, AI"
 arch=('x86_64' 'aarch64')
