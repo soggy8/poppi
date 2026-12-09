@@ -3,6 +3,28 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Write `text` through a temporary file renamed into place, so a crash or
+/// a full disk never leaves a half-written file. `mode` sets permissions
+/// before the file appears under its name. Creates missing parent folders.
+pub fn write_atomically(path: &Path, text: &str, mode: Option<u32>) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let result = std::fs::write(&tmp, text)
+        .and_then(|()| match mode {
+            Some(mode) => std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 pub fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)

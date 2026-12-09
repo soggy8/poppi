@@ -366,10 +366,7 @@ impl Rates {
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let rates = Self::parse(&text).ok_or("Unexpected exchange rate data")?;
         if let Some(path) = Self::cache_path() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(path, text);
+            let _ = crate::utils::write_atomically(&path, &text, None);
         }
         Ok(rates)
     }

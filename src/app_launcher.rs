@@ -158,21 +158,34 @@ impl AppLauncher {
             return Vec::new();
         }
 
+        let picks = usage.pick_boosts(&query);
+        let several_words = query.contains(char::is_whitespace);
         let mut results: Vec<(&App, i64)> = self
             .apps
             .iter()
             .filter_map(|app| {
+                // An action ("New Private Window") is found by its own name,
+                // or by the app's name with more words ("firefox priv"), so
+                // typing "fire" lists Firefox and not all it can do.
+                let keywords: &[String] = if app.action.is_some() && !several_words {
+                    &[]
+                } else {
+                    &app.keywords_lower
+                };
                 match_score(
                     &self.matcher,
                     &query,
                     &app.name_lower,
                     app.description_lower.as_deref(),
-                    &app.keywords_lower,
+                    keywords,
                 )
                 // An action never outranks a comparable match on an app.
                 .map(|score| score - if app.action.is_some() { 120 } else { 0 })
                 .filter(|score| *score > 0)
-                .map(|score| (app, score + usage.boost(&app.id)))
+                .map(|score| {
+                    let learned = picks.get(&app.id).copied().unwrap_or(0);
+                    (app, score + usage.boost(&app.id) + learned)
+                })
             })
             .collect();
 

@@ -1,9 +1,15 @@
 //! Recent clipboard texts, kept in memory only (never written to disk, so
 //! copied passwords do not outlive the process). Snippets the user explicitly
 //! pins are listed first and saved in `clipboard_pins.json` (mode `0600`).
+//!
+//! On GNOME Wayland an application may only read the clipboard while it has
+//! focus, so texts copied while the launcher is hidden would be missed. When
+//! the Clipboard Indicator extension keeps its history on disk, that history
+//! is merged in whenever the launcher opens.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const MAX_ENTRY_CHARS: usize = 100_000;
 const MAX_PINS: usize = 50;
@@ -20,6 +26,37 @@ pub struct ClipboardHistory {
     pinned: Vec<String>,
     pins_path: Option<PathBuf>,
     capacity: usize,
+    /// Modification time and size of the extension's history when it was
+    /// last merged, so an unchanged file is not read again.
+    external_seen: Option<(SystemTime, u64)>,
+    /// Texts removed here; a later merge must not bring them back.
+    removed: HashSet<String>,
+}
+
+/// Where the Clipboard Indicator GNOME extension keeps its history: a JSON
+/// list of `{"contents", "mimetype", "favorite"}`, oldest first.
+pub fn clipboard_indicator_registry() -> Option<PathBuf> {
+    dirs::cache_dir().map(|dir| {
+        dir.join("clipboard-indicator@tudmotu.com")
+            .join("registry.txt")
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct ExternalEntry {
+    contents: String,
+    #[serde(default)]
+    mimetype: String,
+}
+
+/// The texts in a Clipboard Indicator history, oldest first.
+fn parse_registry(json: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<ExternalEntry>>(json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.mimetype.is_empty() || entry.mimetype.starts_with("text/"))
+        .map(|entry| entry.contents)
+        .collect()
 }
 
 impl ClipboardHistory {
@@ -47,6 +84,34 @@ impl ClipboardHistory {
             pinned,
             pins_path,
             capacity,
+            external_seen: None,
+            removed: HashSet::new(),
+        }
+    }
+
+    /// Merge the history another clipboard manager keeps at `path`, if it
+    /// changed since the last merge. Its newest entries come first.
+    pub fn merge_external(&mut self, path: &Path) {
+        if self.capacity == 0 {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        if self.external_seen == Some(stamp) || meta.len() > 16 * 1024 * 1024 {
+            return;
+        }
+        self.external_seen = Some(stamp);
+        let Ok(json) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let texts = parse_registry(&json);
+        let start = texts.len().saturating_sub(self.capacity);
+        for text in &texts[start..] {
+            if !self.removed.contains(text) {
+                self.push(text);
+            }
         }
     }
 
@@ -63,6 +128,7 @@ impl ClipboardHistory {
         if self.pinned.iter().any(|p| p == text) {
             return;
         }
+        self.removed.remove(text);
         self.entries.retain(|entry| entry != text);
         self.entries.push_front(text.to_string());
         self.entries.truncate(self.capacity);
@@ -94,6 +160,7 @@ impl ClipboardHistory {
     }
 
     pub fn remove(&mut self, text: &str) {
+        self.removed.insert(text.to_string());
         let before = self.pinned.len();
         self.pinned.retain(|p| p != text);
         self.entries.retain(|e| e != text);
@@ -136,13 +203,9 @@ impl ClipboardHistory {
         let Some(path) = &self.pins_path else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(json) = serde_json::to_string(&self.pinned) {
-            if std::fs::write(path, json).is_ok() {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            if let Err(e) = crate::utils::write_atomically(path, &json, Some(0o600)) {
+                eprintln!("Could not save pinned snippets: {}", e);
             }
         }
     }
@@ -219,6 +282,37 @@ mod tests {
         assert!(!history.toggle_pin("alpha"));
         assert_eq!(texts(history.search("", 10)), vec!["alpha", "gamma"]);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merges_the_clipboard_indicator_history_newest_first() {
+        let path = std::env::temp_dir().join(format!("poppi-registry-{}.txt", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"[{"contents":"old","mimetype":"text/plain;charset=utf-8","favorite":false},
+                {"contents":"/tmp/x.png","mimetype":"image/png","favorite":false},
+                {"contents":"new","mimetype":"text/plain;charset=utf-8","favorite":true}]"#,
+        )
+        .unwrap();
+        let mut history = ClipboardHistory::new(10);
+        history.push("seen here");
+        history.merge_external(&path);
+        assert_eq!(texts(history.search("", 10)), vec!["new", "old", "seen here"]);
+
+        // Removed here, it stays removed; copied again, it comes back.
+        history.remove("old");
+        history.external_seen = None;
+        history.merge_external(&path);
+        assert_eq!(texts(history.search("", 10)), vec!["new", "seen here"]);
+        history.push("old");
+        assert_eq!(texts(history.search("", 10))[0], "old");
+
+        // Broken files are ignored.
+        std::fs::write(&path, "not json").unwrap();
+        history.external_seen = None;
+        history.merge_external(&path);
+        assert_eq!(history.search("", 10).len(), 3);
         let _ = std::fs::remove_file(&path);
     }
 

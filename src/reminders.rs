@@ -265,11 +265,10 @@ impl Store {
         let Some(path) = &self.path else {
             return;
         };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         if let Ok(text) = serde_json::to_string_pretty(&self.items) {
-            let _ = std::fs::write(path, text);
+            if let Err(e) = crate::utils::write_atomically(path, &text, None) {
+                eprintln!("Could not save reminders: {}", e);
+            }
         }
     }
 }

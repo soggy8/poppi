@@ -76,13 +76,11 @@ impl History {
         let Some(path) = &self.path else {
             return;
         };
-        let result = path
-            .parent()
-            .map(std::fs::create_dir_all)
-            .unwrap_or(Ok(()))
+        let result = serde_json::to_string(&self.entries)
             .map_err(|e| e.to_string())
-            .and_then(|()| serde_json::to_string(&self.entries).map_err(|e| e.to_string()))
-            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
+            .and_then(|text| {
+                crate::utils::write_atomically(path, &text, None).map_err(|e| e.to_string())
+            });
         if let Err(e) = result {
             eprintln!("Could not save history: {}", e);
         }

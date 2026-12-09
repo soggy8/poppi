@@ -129,15 +129,6 @@ fn main() -> glib::ExitCode {
     // Single instance: a second `poppi_launcher` process forwards its
     // activation to the running one and exits, which toggles the window.
     let app = Application::builder().application_id(APP_ID).build();
-    if daemon {
-        if let Err(e) = app.register(gio::Cancellable::NONE) {
-            eprintln!("Could not reach the session bus: {}", e);
-            return glib::ExitCode::FAILURE;
-        }
-        if app.is_remote() {
-            return glib::ExitCode::SUCCESS;
-        }
-    }
 
     let startup_config = config.clone();
     app.connect_startup(move |app| {
@@ -174,6 +165,18 @@ fn main() -> glib::ExitCode {
             ui::activate(app, &config, config_error.as_deref());
         }
     });
+
+    // Registering emits `startup` in the primary instance, so it has to
+    // come after the handlers above are connected.
+    if daemon {
+        if let Err(e) = app.register(gio::Cancellable::NONE) {
+            eprintln!("Could not reach the session bus: {}", e);
+            return glib::ExitCode::FAILURE;
+        }
+        if app.is_remote() {
+            return glib::ExitCode::SUCCESS;
+        }
+    }
 
     // Arguments were handled above; GApplication gets none.
     app.run_with_args::<&str>(&[])

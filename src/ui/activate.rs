@@ -134,7 +134,7 @@ impl Launcher {
                 remember = false;
                 let result = AppLauncher::launch(&app, self.launch_context().as_ref());
                 if result.is_ok() {
-                    self.state.borrow_mut().usage.record(&app.id);
+                    self.state.borrow_mut().usage.record_pick(&query, &app.id);
                 }
                 result
             }

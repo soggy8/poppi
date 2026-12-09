@@ -637,6 +637,9 @@ impl Launcher {
         if !self.config.borrow().clipboard.enabled {
             return;
         }
+        if let Some(registry) = crate::clipboard::clipboard_indicator_registry() {
+            self.state.borrow_mut().clipboard.merge_external(&registry);
+        }
         let clipboard = WidgetExt::display(&self.window).clipboard();
         // Never keep passwords, not even in memory.
         if clipboard.formats().contain_mime_type(PASSWORD_HINT_MIME) {
