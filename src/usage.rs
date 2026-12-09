@@ -32,6 +32,8 @@ pub struct Usage {
     picks_path: Option<PathBuf>,
 }
 
+/// Most `boost` adds to a score.
+pub const MAX_BOOST: i64 = 50;
 /// Typed queries remembered at most; the least recently used go first.
 const MAX_PICK_QUERIES: usize = 2000;
 /// Most a learned pick adds to a score: enough to beat a better kind of
@@ -125,7 +127,7 @@ impl Usage {
     /// Score bonus: enough to win ties and near ties, never enough to bury a
     /// clearly better text match.
     pub fn boost(&self, id: &str) -> i64 {
-        (self.frecency(id) * 10.0).min(50.0) as i64
+        ((self.frecency(id) * 10.0) as i64).min(MAX_BOOST)
     }
 
     /// Remember that `id` was picked after typing `query`, and count the launch.

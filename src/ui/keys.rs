@@ -84,6 +84,32 @@ impl Launcher {
             }
         }
 
+        // Ctrl+N and Ctrl+P move like Down and Up, as in Emacs and Albert.
+        if ctrl && !alt && !shift && matches!(key, gdk::Key::n | gdk::Key::p) {
+            let delta = if key == gdk::Key::n { 1 } else { -1 };
+            self.move_selection(count, emoji_mode, delta);
+            return glib::Propagation::Stop;
+        }
+
+        // Up on an empty bar, or while stepping through history at the top
+        // of the list, brings back past queries; Alt+Up does it anywhere.
+        let at_top = self
+            .list_box
+            .selected_row()
+            .is_none_or(|row| row.index() == 0);
+        if !alt
+            && !ctrl
+            && !emoji_mode
+            && matches!(key, gdk::Key::Up | gdk::Key::KP_Up)
+            && at_top
+            && (self.entry.text().is_empty() || self.history_position.get().is_some())
+            && !self.state.borrow().in_action_menu()
+            && !self.state.borrow().history.entries().is_empty()
+        {
+            self.recall_history(1);
+            return glib::Propagation::Stop;
+        }
+
         match key {
             gdk::Key::Escape => {
                 if !self.leave_action_menu() && !self.stop_generation() {

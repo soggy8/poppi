@@ -15,6 +15,8 @@ use std::sync::Arc;
 /// Upper bound on indexed entries; the walk is breadth-first, so when the
 /// cap is hit it is the deepest files that are left out.
 const MAX_ENTRIES: usize = 200_000;
+/// Indexes at least this large are searched on several threads.
+const PARALLEL_SEARCH_MIN: usize = 20_000;
 /// Largest `.gitignore` file read during indexing.
 const MAX_GITIGNORE_BYTES: u64 = 65_536;
 /// Upper bound on directories watched for live invalidation.
@@ -580,18 +582,53 @@ pub fn search<'a>(
     if query.is_empty() {
         return Vec::new();
     }
-    let mut results: Vec<(&FileEntry, i64)> = entries
-        .iter()
-        .filter_map(|entry| {
-            Matcher::strict(&query, &entry.name_lower)
-                // Prefer files closer to the root among similar matches.
-                .map(|score| score - entry.depth as i64 * 3 + recency_bonus(entry.modified, now))
-                .map(|score| {
-                    // Only look up usage for actual matches.
-                    (entry, score + usage.boost(&entry.usage_id()))
-                })
+    let rank = |chunk: &'a [FileEntry]| -> Vec<(&'a FileEntry, i64)> {
+        chunk
+            .iter()
+            .filter_map(|entry| {
+                Matcher::strict(&query, &entry.name_lower)
+                    // Prefer files closer to the root among similar matches.
+                    .map(|score| {
+                        (
+                            entry,
+                            score - entry.depth as i64 * 3 + recency_bonus(entry.modified, now),
+                        )
+                    })
+            })
+            .collect()
+    };
+    // Large indexes are scanned on all cores: a keystroke stays well
+    // under a frame even with a few hundred thousand names.
+    let mut results: Vec<(&FileEntry, i64)> = if entries.len() >= PARALLEL_SEARCH_MIN {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(8);
+        let chunk_size = entries.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = entries
+                .chunks(chunk_size)
+                .map(|chunk| scope.spawn(move || rank(chunk)))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
         })
-        .collect();
+    } else {
+        rank(entries)
+    };
+    // Usage is looked up only for the best matches by name: it can lift
+    // a file among its peers, never past a clearly better name match.
+    results.sort_by_key(|item| std::cmp::Reverse(item.1));
+    if let Some(&(_, last_shown)) = results.get(limit.saturating_sub(1)) {
+        // Nothing further down can climb past the last one shown.
+        let floor = last_shown - crate::usage::MAX_BOOST;
+        results.retain(|(_, score)| *score >= floor);
+    }
+    for (entry, score) in results.iter_mut() {
+        *score += usage.boost(&entry.usage_id());
+    }
     results.sort_by_key(|item| std::cmp::Reverse(item.1));
     results
         .into_iter()
@@ -1080,5 +1117,27 @@ mod tests {
         assert!(search_contents("secret_token", &index, 0, &gen, 1, 10).is_none());
 
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// Index the configured folders and time a few searches:
+    /// `cargo test --release -- --ignored --nocapture index_real_files`
+    #[test]
+    #[ignore]
+    fn index_real_files() {
+        let (config, _) = crate::config::Config::load();
+        let started = std::time::Instant::now();
+        let index = build_index(&config.files);
+        println!("indexed {} entries in {:.2?}", index.len(), started.elapsed());
+        let usage = Usage::load();
+        for query in ["re", "rea", "readme", "cargo.toml", "zzzz", "png"] {
+            let started = std::time::Instant::now();
+            let found = search(query, &index, &usage, crate::usage::now(), 50);
+            println!("{:>12}: {:>3} results in {:.2?}", query, found.len(), started.elapsed());
+        }
     }
 }

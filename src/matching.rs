@@ -47,6 +47,16 @@ impl Matcher {
             return None;
         }
         let multi_word = query.contains(char::is_whitespace);
+        // Every tier needs each query word somewhere in the text; checking
+        // that first makes rejecting the usual non-match cheap.
+        let contained = if multi_word {
+            query.split_whitespace().all(|token| text.contains(token))
+        } else {
+            text.contains(query)
+        };
+        if !contained {
+            return None;
+        }
         let tier = if text == query {
             1000
         } else if text.starts_with(query) {

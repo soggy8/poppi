@@ -44,7 +44,13 @@ const CARD_MARGIN_SIDE: i32 = 32;
 /// Padding inside the result list. Keep in sync with `list` in style.css.
 const LIST_PADDING: i32 = 6;
 /// The window starts taller than its content (the rest is transparent) so the
-/// compositor centres it with room for results below the search bar.
+/// compositor, which centres new windows, leaves room for results below the
+/// search bar. Height of the search bar, footer and card margins; each
+/// visible result row adds about `PLACEMENT_ROW_HEIGHT`.
+const PLACEMENT_BASE_HEIGHT: i32 = 170;
+const PLACEMENT_ROW_HEIGHT: i32 = 58;
+/// Frames drawn at the placement height before shrinking to the content.
+const PLACEMENT_FRAMES: u32 = 3;
 const INITIAL_HEIGHT: i32 = 520;
 const EMOJI_SPACING: i32 = 6;
 const EMOJI_MARGIN: i32 = 10;
@@ -85,6 +91,8 @@ fn init_layer_shell(window: &Window) {
 }
 
 const REMINDER_CHECK_SECONDS: u32 = 10;
+/// Result rows created ahead of the first search.
+const PREBUILT_ROWS: usize = 12;
 
 /// How long typing a new folder may wait for its listing before showing
 /// "Reading folder…" and finishing in the background.
@@ -92,6 +100,12 @@ const DIR_LIST_WAIT: Duration = Duration::from_millis(25);
 /// Password managers (KeePassXC, KDE apps) mark copied secrets with this.
 const PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
 const EMPTY_TIPS: &str = "f files  ·  sw windows  ·  : emoji  ·  clip clipboard  ·  ? ask AI";
+
+/// `POPPI_TRACE=1` logs how long each keystroke takes to stderr.
+fn trace_enabled() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("POPPI_TRACE").is_some_and(|v| v != "0"))
+}
 
 thread_local! {
     static LAUNCHER: RefCell<Option<Rc<Launcher>>> = const { RefCell::new(None) };
@@ -132,6 +146,8 @@ struct Launcher {
     /// Set while we change the entry text ourselves during history stepping.
     recalling: Cell<bool>,
     dismissing: Cell<bool>,
+    /// True while the window is being shown at its placement height.
+    placing: Cell<bool>,
     /// The model session for the current conversation, if started.
     ai: RefCell<Option<ai::Session>>,
     ai_polling: Cell<bool>,
@@ -328,6 +344,7 @@ impl Launcher {
             history_position: Cell::new(None),
             recalling: Cell::new(false),
             dismissing: Cell::new(false),
+            placing: Cell::new(false),
             ai: RefCell::new(None),
             ai_polling: Cell::new(false),
             chat_follow: Cell::new(false),
@@ -338,6 +355,17 @@ impl Launcher {
             dictation_gen: Cell::new(0),
         });
         launcher.connect_signals();
+        // Build the rows a typical search shows while nothing else happens,
+        // so the first keystroke does not pay for creating widgets.
+        let weak = Rc::downgrade(&launcher);
+        glib::idle_add_local_once(move || {
+            if let Some(this) = weak.upgrade() {
+                let mut pool = this.row_pool.borrow_mut();
+                while pool.len() < PREBUILT_ROWS {
+                    pool.push(RowSlot::new());
+                }
+            }
+        });
         launcher.update_wake_listener();
         launcher.watch_reminders();
         launcher
@@ -381,6 +409,23 @@ impl Launcher {
             };
             self.notify(&title, &reminder.text);
             self.state.borrow_mut().reminders.remove(&reminder);
+        }
+    }
+
+    /// A short notice that does not stay in the notification list.
+    pub(super) fn notify_transient(&self, title: &str, body: &str) {
+        if crate::utils::has_command("notify-send") {
+            let _ = crate::utils::spawn_detached(
+                std::process::Command::new("notify-send")
+                    .args([
+                        "--app-name=Poppi",
+                        "--icon=edit-paste-symbolic",
+                        "--transient",
+                        "--expire-time=2500",
+                    ])
+                    .arg(title)
+                    .arg(body),
+            );
         }
     }
 
@@ -557,26 +602,49 @@ impl Launcher {
 
         let width = self.window_width();
         self.window.set_size_request(width, -1);
+        // Mutter centres a window when it is mapped: map it as tall as a full
+        // list of results, then shrink it to its content (from the bottom).
+        self.placing.set(!cfg!(feature = "layer-shell"));
         self.resize_window_to_content();
         self.window.set_opacity(0.0);
         self.window.present();
         self.entry.grab_focus();
         self.fade_in();
+        if self.placing.get() {
+            let frames = Cell::new(0u32);
+            let weak = Rc::downgrade(self);
+            self.window.add_tick_callback(move |_, _| {
+                frames.set(frames.get() + 1);
+                if frames.get() < PLACEMENT_FRAMES {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(this) = weak.upgrade() {
+                    this.placing.set(false);
+                    this.resize_window_to_content();
+                }
+                glib::ControlFlow::Break
+            });
+        }
 
         #[cfg(feature = "ui-test")]
         smoke::run(self);
     }
 
+    /// Fade the window in over `FADE_IN`, in step with the frame clock.
     fn fade_in(&self) {
-        let window = self.window.clone();
-        let mut opacity = 0.0;
-        glib::timeout_add_local(Duration::from_millis(10), move || {
-            opacity += 0.07;
-            if opacity >= 1.0 || !window.is_visible() {
+        const FADE_IN_MICROS: f64 = 90_000.0;
+        let start = Cell::new(None::<i64>);
+        self.window.add_tick_callback(move |window, clock| {
+            let now = clock.frame_time();
+            let begun = *start.get().get_or_insert(now);
+            start.set(Some(begun));
+            let progress = (now - begun) as f64 / FADE_IN_MICROS;
+            if progress >= 1.0 || !window.is_visible() {
                 window.set_opacity(1.0);
                 return glib::ControlFlow::Break;
             }
-            window.set_opacity(opacity);
+            // Ease out: most of the change happens early.
+            window.set_opacity(1.0 - (1.0 - progress).powi(2));
             glib::ControlFlow::Continue
         });
     }
@@ -656,9 +724,11 @@ impl Launcher {
     // ---------- results ----------
 
     fn refresh(self: &Rc<Self>) {
+        let started = std::time::Instant::now();
         let query = self.entry.text();
         let config = self.config.borrow().clone();
         let mut needs = self.state.borrow_mut().update(&query, &config);
+        let resolved = started.elapsed();
         if let Some(dir) = needs.dir.take() {
             if self.load_dir(dir) {
                 // Listed fast enough to show without a "Reading folder…" flash.
@@ -688,6 +758,14 @@ impl Launcher {
             self.grep_gen.fetch_add(1, Ordering::Relaxed);
         }
         self.render();
+        if trace_enabled() {
+            eprintln!(
+                "poppi: {:?} resolved in {:.2?}, shown in {:.2?}",
+                query.as_str(),
+                resolved,
+                started.elapsed()
+            );
+        }
     }
 
     /// Lists `dir` on a worker thread. Returns true if it finished within
@@ -916,6 +994,12 @@ impl Launcher {
             .child()
             .map(|content| content.measure(gtk::Orientation::Vertical, width).1)
             .unwrap_or(INITIAL_HEIGHT);
+        let height = if self.placing.get() {
+            let rows = self.config.borrow().behavior.max_results as i32;
+            height.max(PLACEMENT_BASE_HEIGHT + rows * PLACEMENT_ROW_HEIGHT)
+        } else {
+            height
+        };
         self.window.set_default_size(width, height);
         self.window.set_size_request(width, height);
     }

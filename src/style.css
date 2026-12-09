@@ -8,13 +8,8 @@
  * provider priority decide.
  */
 
-@keyframes poppi-fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-}
-
 @keyframes poppi-row-in {
-    from { opacity: 0; transform: translateY(-4px); }
+    from { opacity: 0.4; transform: translateY(-2px); }
     to { opacity: 1; transform: translateY(0); }
 }
 
@@ -33,7 +28,6 @@ window.poppi-launcher {
     border-radius: {{radius}}px;
     border: 1px solid alpha({{text}}, 0.11);
     box-shadow: 0 14px 40px alpha(black, {{shadow}}), 0 3px 10px alpha(black, 0.18);
-    animation: poppi-fade-in 0.14s ease-out;
 }
 
 /* ---------- Search bar ---------- */
@@ -121,13 +115,9 @@ window.poppi-launcher {
     margin: 1px 0;
     outline: none;
     transition: background-color 0.1s ease;
-    animation: poppi-row-in 0.14s ease-out backwards;
+    /* Short, so results never trail behind typing. */
+    animation: poppi-row-in 0.08s ease-out;
 }
-
-.poppi-launcher row:nth-child(2) { animation-delay: 0.015s; }
-.poppi-launcher row:nth-child(3) { animation-delay: 0.03s; }
-.poppi-launcher row:nth-child(4) { animation-delay: 0.045s; }
-.poppi-launcher row:nth-child(5) { animation-delay: 0.06s; }
 
 .poppi-launcher row:hover {
     background-color: alpha({{text}}, 0.05);

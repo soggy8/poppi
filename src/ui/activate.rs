@@ -306,9 +306,15 @@ impl Launcher {
         // Keep the application alive until the emoji has been delivered.
         let hold = self.app.hold();
         self.dismiss();
+        let this = self.clone();
         glib::timeout_add_local_once(FOCUS_RETURN_DELAY, move || {
-            if let Err(error) = EmojiPicker::insert(emoji) {
-                eprintln!("Could not insert emoji: {}", error);
+            match EmojiPicker::insert(emoji) {
+                Ok(crate::emoji_picker::Inserted::CopiedToClipboard) => {
+                    // GNOME lets no app type into another: say where it went.
+                    this.notify_transient(&format!("{} copied", emoji), "Paste it with Ctrl+V");
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("Could not insert emoji: {}", error),
             }
             drop(hold);
         });
