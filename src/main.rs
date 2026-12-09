@@ -41,6 +41,12 @@ use std::rc::Rc;
 
 const APP_ID: &str = "com.poppi.launcher";
 
+/// When the process started, for `POPPI_TRACE` timings.
+pub fn started() -> std::time::Instant {
+    static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(std::time::Instant::now)
+}
+
 const HELP: &str = "\
 Poppi Launcher
 
@@ -100,6 +106,7 @@ fn watch_config(config: &Rc<RefCell<Config>>) -> Option<gio::FileMonitor> {
 }
 
 fn main() -> glib::ExitCode {
+    started();
     let daemon = match std::env::args().nth(1).as_deref() {
         Some("--version" | "-V") => {
             println!("poppi_launcher {}", env!("CARGO_PKG_VERSION"));

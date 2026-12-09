@@ -169,7 +169,11 @@ struct Launcher {
 pub fn warm_up(app: &Application, config: &Rc<RefCell<Config>>, config_error: Option<&str>) {
     LAUNCHER.with(|slot| {
         if slot.borrow().is_none() {
-            *slot.borrow_mut() = Some(Launcher::build(app, config.clone(), config_error));
+            let launcher = Launcher::build(app, config.clone(), config_error);
+            // Create the surface and renderer now rather than on the first
+            // shortcut press, which would otherwise take three times as long.
+            WidgetExt::realize(&launcher.window);
+            *slot.borrow_mut() = Some(launcher);
         }
     });
 }
@@ -182,9 +186,19 @@ pub fn activate(app: &Application, config: &Rc<RefCell<Config>>, config_error: O
         Some(launcher) if launcher.window.is_visible() => launcher.dismiss(),
         Some(launcher) => launcher.show(),
         None => {
+            let started = std::time::Instant::now();
             let launcher = Launcher::build(app, config.clone(), config_error);
+            let built = started.elapsed();
             LAUNCHER.with(|slot| *slot.borrow_mut() = Some(launcher.clone()));
             launcher.show();
+            if trace_enabled() {
+                eprintln!(
+                    "poppi: built in {:.2?}, shown in {:.2?} ({:.2?} since start)",
+                    built,
+                    started.elapsed(),
+                    crate::started().elapsed()
+                );
+            }
         }
     }
 }
@@ -306,10 +320,19 @@ impl Launcher {
         main_box.append(&footer);
         window.set_child(Some(&main_box));
 
+        let loading = std::time::Instant::now();
         let mut state = LauncherState::new(&config.borrow());
+        let stores = loading.elapsed();
         // Load installed applications once up front; AppInfoMonitor refreshes
         // them whenever `.desktop` files change on disk.
         state.apps = AppLauncher::load();
+        if trace_enabled() {
+            eprintln!(
+                "poppi: stores loaded in {:.2?}, apps in {:.2?}",
+                stores,
+                loading.elapsed() - stores
+            );
+        }
 
         let launcher = Rc::new(Self {
             app: app.clone(),
@@ -607,9 +630,25 @@ impl Launcher {
         self.placing.set(!cfg!(feature = "layer-shell"));
         self.resize_window_to_content();
         self.window.set_opacity(0.0);
+        let presenting = std::time::Instant::now();
         self.window.present();
         self.entry.grab_focus();
         self.fade_in();
+        if trace_enabled() {
+            let presented = presenting.elapsed();
+            let first = Cell::new(true);
+            self.window.add_tick_callback(move |_, _| {
+                if first.replace(false) {
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!(
+                    "poppi: presented in {:.2?}, first frame after {:.2?}",
+                    presented,
+                    presenting.elapsed()
+                );
+                glib::ControlFlow::Break
+            });
+        }
         if self.placing.get() {
             let frames = Cell::new(0u32);
             let weak = Rc::downgrade(self);
