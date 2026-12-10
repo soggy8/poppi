@@ -252,7 +252,7 @@ pub struct Needs {
     /// Run a `list`-mode script `(script, filter)` on a worker thread.
     pub script: Option<(Script, String)>,
     /// Search file contents `(pattern, index)` on worker threads.
-    pub grep: Option<(String, Arc<Vec<FileEntry>>)>,
+    pub grep: Option<(String, Arc<files::FileIndex>)>,
     /// List a directory for path completion on a worker thread.
     pub dir: Option<PathBuf>,
 }
@@ -354,7 +354,7 @@ pub struct LauncherState {
     rates: Option<Rates>,
     rates_loading: bool,
     rates_checked: bool,
-    file_index: Option<Arc<Vec<FileEntry>>>,
+    file_index: Option<Arc<files::FileIndex>>,
     file_index_built: Option<Instant>,
     file_index_loading: bool,
     emoji_picker: Option<(String, EmojiPicker)>,
@@ -454,10 +454,8 @@ impl LauncherState {
         &self.matcher
     }
 
-    pub fn set_file_index(&mut self, mut entries: Vec<FileEntry>) {
-        // Kept for the life of the process: drop the growth slack.
-        entries.shrink_to_fit();
-        self.file_index = Some(Arc::new(entries));
+    pub fn set_file_index(&mut self, index: files::FileIndex) {
+        self.file_index = Some(Arc::new(index));
         self.file_index_built = Some(Instant::now());
         self.file_index_loading = false;
         self.grep_cache = None;
@@ -1170,7 +1168,7 @@ impl LauncherState {
             .into_iter()
             .filter(|entry| entry.suits_main_search(query, &self.usage))
             .take(MAIN_SEARCH_FILES)
-            .map(|entry| ResultItem::File(entry.clone()))
+            .map(ResultItem::File)
             .collect()
     }
 
@@ -1198,10 +1196,7 @@ impl LauncherState {
         if found.is_empty() {
             return vec![ResultItem::Info("No matching files".to_string())];
         }
-        found
-            .into_iter()
-            .map(|entry| ResultItem::File(entry.clone()))
-            .collect()
+        found.into_iter().map(ResultItem::File).collect()
     }
 
     fn grep_results(&mut self, pattern: &str, needs: &mut Needs) -> Vec<ResultItem> {

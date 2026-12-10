@@ -162,6 +162,32 @@ pub fn release_free_memory() {
     }
 }
 
+/// Let all threads share two malloc arenas instead of one each. The file
+/// index is built and searched on up to eight threads; with an arena per
+/// thread, each keeps megabytes of fragments for the life of the resident
+/// process (about 9 MB of 50 here). Indexing, in the background, takes a
+/// little longer; searches do not. `MALLOC_ARENA_MAX` set by the user wins.
+/// Call first thing in `main`, before any thread starts.
+pub fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+            return;
+        }
+        extern "C" {
+            fn mallopt(
+                param: std::os::raw::c_int,
+                value: std::os::raw::c_int,
+            ) -> std::os::raw::c_int;
+        }
+        const M_ARENA_MAX: std::os::raw::c_int = -8;
+        // SAFETY: mallopt only changes glibc's allocator tuning.
+        unsafe {
+            mallopt(M_ARENA_MAX, 2);
+        }
+    }
+}
+
 pub fn spawn_detached(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = clean_child_env(command)

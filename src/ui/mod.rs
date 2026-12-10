@@ -960,7 +960,7 @@ impl Launcher {
         false
     }
 
-    fn load_grep(self: &Rc<Self>, pattern: String, index: Arc<Vec<files::FileEntry>>) {
+    fn load_grep(self: &Rc<Self>, pattern: String, index: Arc<files::FileIndex>) {
         let my_gen = self.grep_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel_gen = self.grep_gen.clone();
         let pattern_key = pattern.clone();
@@ -1120,9 +1120,17 @@ impl Launcher {
         let this = self.clone();
         let files_config = config.files.clone();
         glib::spawn_future_local(async move {
+            let started = std::time::Instant::now();
             let entries = gio::spawn_blocking(move || files::build_index(&files_config))
                 .await
                 .unwrap_or_default();
+            if trace_enabled() {
+                eprintln!(
+                    "poppi: indexed {} files in {:.2?}",
+                    entries.len(),
+                    started.elapsed()
+                );
+            }
             this.state.borrow_mut().set_file_index(entries);
             crate::utils::release_free_memory();
             this.refresh_if_visible();

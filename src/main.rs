@@ -173,6 +173,7 @@ fn watch_config(config: &Rc<RefCell<Config>>) -> Option<gio::FileMonitor> {
 
 fn main() -> glib::ExitCode {
     started();
+    utils::limit_malloc_arenas();
     // GTK's software renderer: for a small window it draws as fast as the
     // GPU ones, starts about 100 ms sooner and keeps ~40 MB less resident
     // all day. GSK_RENDERER still chooses another.

@@ -123,7 +123,14 @@ the same at first activation.
   small, mostly-text window it starts faster and keeps ~40 MB less resident
   than GL. `GSK_RENDERER` set by the user wins, and Poppi's own choice is
   removed from the environment of everything it launches.
-- After the file index and icon preload, `malloc_trim` hands freed heap back.
+- The file index is packed (`files::FileIndex`): all paths in one buffer,
+  all lowercase names in another, 20 bytes per file besides. Searches return
+  owned `FileEntry` values only for the rows shown. 85,000 files take about
+  9 MB instead of 34.
+- Threads share two malloc arenas (`utils::limit_malloc_arenas`), so the
+  parallel indexing threads do not each keep megabytes of fragments; after
+  the file index and icon preload, `malloc_trim` hands freed heap back.
+  Resident memory with 85,000 files indexed: about 42 MB PSS.
 - `POPPI_TRACE=1` logs per-keystroke resolve and show times, the first
   frame, and any frame that takes over 4 ms.
 - The input region is the card, so the shadow margin never eats clicks.
