@@ -843,7 +843,6 @@ fn uid_of(status: &str) -> Option<u32> {
         .and_then(|uid| uid.parse().ok())
 }
 
-/// The current user's processes, without this one.
 thread_local! {
     static RECENT_PROCESSES: std::cell::RefCell<Option<(std::time::Instant, Vec<Process>)>> =
         const { std::cell::RefCell::new(None) };
@@ -868,6 +867,7 @@ fn recent_processes() -> Vec<Process> {
     })
 }
 
+/// The current user's processes, without this one.
 fn own_processes() -> Vec<Process> {
     let Some(uid) = own_uid() else {
         return Vec::new();
