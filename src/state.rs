@@ -265,8 +265,9 @@ struct ActionMenuState {
 /// "open my downloads folder" rather than "find . -name x": a sentence
 /// starting with an everyday verb, without shell syntax.
 fn reads_like_request(query: &str) -> bool {
-    const VERBS: [&str; 10] = [
-        "open", "show", "find", "play", "start", "search", "close", "set", "turn", "what",
+    const VERBS: [&str; 22] = [
+        "open", "show", "find", "play", "start", "search", "close", "set", "turn", "what", "which",
+        "who", "how", "why", "when", "where", "is", "are", "can", "does", "should", "explain",
     ];
     let mut words = query.split_whitespace();
     let first = words.next().unwrap_or("").to_lowercase();
@@ -1389,7 +1390,10 @@ impl LauncherState {
         if offer_ai {
             items.push(self.ask_row(config, query.trim(), &config.ai.default));
         }
-        if is_command {
+        // "which knives out is the best" starts with a program's name but
+        // is a sentence: the command comes last, after the searches.
+        let sentence = query.split_whitespace().count() >= 3 && reads_like_request(query);
+        if is_command && !sentence {
             items.push(ResultItem::Terminal(query.to_string()));
         }
         if !had_matches {
@@ -1401,6 +1405,9 @@ impl LauncherState {
                         query: query.to_string(),
                     }),
             );
+        }
+        if is_command && sentence {
+            items.push(ResultItem::Terminal(query.to_string()));
         }
         items
     }
@@ -1436,11 +1443,28 @@ mod tests {
                 .map(|r| match r {
                     ResultItem::Calc { result, .. } => format!("= {}", result),
                     ResultItem::Info(t) => format!("info {}", t),
+                    ResultItem::Search { engine, .. } => format!("search {:?}", engine),
+                    ResultItem::App(app) => format!("app {}", app.name),
+                    ResultItem::Ask { .. } => "ask".to_string(),
                     other => format!("{:?}", std::mem::discriminant(other)),
                 })
                 .collect();
             println!("{:28} {:?} {}", q, s.mode, shown.join(" ; "));
         }
+    }
+
+    #[test]
+    fn sentences_starting_with_a_program_are_not_commands_first() {
+        let mut s = state();
+        let config = Config::default();
+        if !crate::utils::has_command("which") {
+            return;
+        }
+        s.update("which knives out is the best", &config);
+        assert!(!matches!(s.results[0], ResultItem::Terminal(_)));
+        assert!(matches!(s.results.last(), Some(ResultItem::Terminal(_))));
+        s.update("which python3", &config);
+        assert!(matches!(s.results[0], ResultItem::Terminal(_)));
     }
 
     /// Every prefix of many odd inputs goes through the whole pipeline
