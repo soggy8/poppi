@@ -1,0 +1,652 @@
+//! Small built-in tools: media player controls (MPRIS), SSH hosts and
+//! ending processes.
+
+use crate::matching::Matcher;
+use crate::utils;
+use gtk::gio;
+use gtk::glib;
+use gtk::prelude::*;
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Extra {
+    Media {
+        command: MediaCommand,
+        player: Player,
+    },
+    Ssh(SshHost),
+    /// Connect to a host typed after `ssh` that is not in the lists.
+    SshTyped(String),
+    Kill(Process),
+}
+
+impl Extra {
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Extra::Media { command, player } => command.icon(player.playing),
+            Extra::Ssh(_) | Extra::SshTyped(_) => "network-server-symbolic",
+            Extra::Kill(_) => "process-stop-symbolic",
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Extra::Media { command, player } => command.label(player.playing).to_string(),
+            Extra::Ssh(host) => host.name.clone(),
+            Extra::SshTyped(target) => format!("ssh {}", target),
+            Extra::Kill(process) => process.name.clone(),
+        }
+    }
+
+    pub fn subtitle(&self) -> String {
+        match self {
+            Extra::Media { player, .. } => player.describe(),
+            Extra::Ssh(host) => match &host.source {
+                HostSource::Config => "SSH · from ~/.ssh/config".to_string(),
+                HostSource::KnownHosts => "SSH · a host you connected to before".to_string(),
+            },
+            Extra::SshTyped(_) => "Connect in a terminal".to_string(),
+            Extra::Kill(process) => {
+                let command = if process.command.is_empty() {
+                    process.name.as_str()
+                } else {
+                    process.command.as_str()
+                };
+                format!("PID {} · {}", process.pid, command)
+            }
+        }
+    }
+
+    /// The verb shown next to Enter in the footer.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Extra::Media { command, player } => command.label(player.playing),
+            Extra::Ssh(_) | Extra::SshTyped(_) => "Connect",
+            Extra::Kill(_) => "End process",
+        }
+    }
+
+    pub fn run(&self) -> Result<(), String> {
+        match self {
+            Extra::Media { command, player } => command.send(&player.bus_name),
+            Extra::Ssh(host) => connect(&host.target()),
+            Extra::SshTyped(target) => connect(target),
+            Extra::Kill(process) => process.terminate(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Media players
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCommand {
+    PlayPause,
+    Next,
+    Previous,
+    Stop,
+}
+
+impl MediaCommand {
+    const ALL: [MediaCommand; 4] = [
+        MediaCommand::PlayPause,
+        MediaCommand::Next,
+        MediaCommand::Previous,
+        MediaCommand::Stop,
+    ];
+
+    fn keywords(self) -> &'static [&'static str] {
+        match self {
+            MediaCommand::PlayPause => &["play", "pause", "resume", "music", "media"],
+            MediaCommand::Next => &["next", "next track", "next song", "skip"],
+            MediaCommand::Previous => &["previous", "prev", "previous track", "previous song"],
+            MediaCommand::Stop => &["stop music", "stop playback"],
+        }
+    }
+
+    fn label(self, playing: bool) -> &'static str {
+        match self {
+            MediaCommand::PlayPause if playing => "Pause",
+            MediaCommand::PlayPause => "Play",
+            MediaCommand::Next => "Next Track",
+            MediaCommand::Previous => "Previous Track",
+            MediaCommand::Stop => "Stop",
+        }
+    }
+
+    fn icon(self, playing: bool) -> &'static str {
+        match self {
+            MediaCommand::PlayPause if playing => "media-playback-pause-symbolic",
+            MediaCommand::PlayPause => "media-playback-start-symbolic",
+            MediaCommand::Next => "media-skip-forward-symbolic",
+            MediaCommand::Previous => "media-skip-backward-symbolic",
+            MediaCommand::Stop => "media-playback-stop-symbolic",
+        }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            MediaCommand::PlayPause => "PlayPause",
+            MediaCommand::Next => "Next",
+            MediaCommand::Previous => "Previous",
+            MediaCommand::Stop => "Stop",
+        }
+    }
+
+    fn send(self, bus_name: &str) -> Result<(), String> {
+        let connection = session_bus().ok_or("Could not reach the session bus")?;
+        connection
+            .call_sync(
+                Some(bus_name),
+                MPRIS_PATH,
+                MPRIS_PLAYER,
+                self.method(),
+                None,
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                1000,
+                gio::Cancellable::NONE,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("The player did not respond: {}", e.message()))
+    }
+
+    /// Commands whose keywords the query starts (best first).
+    fn matching(query: &str) -> Vec<MediaCommand> {
+        let query = query.trim().to_lowercase();
+        if query.chars().count() < 3 {
+            return Vec::new();
+        }
+        let mut found: Vec<(MediaCommand, i64)> = MediaCommand::ALL
+            .into_iter()
+            .filter_map(|command| {
+                command
+                    .keywords()
+                    .iter()
+                    .filter_map(|keyword| Matcher::strict(&query, keyword))
+                    .max()
+                    .filter(|score| *score >= 850)
+                    .map(|score| (command, score))
+            })
+            .collect();
+        found.sort_by_key(|item| std::cmp::Reverse(item.1));
+        found.into_iter().map(|(command, _)| command).collect()
+    }
+}
+
+const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+const MPRIS_PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Player {
+    bus_name: String,
+    /// The player's own name, e.g. "Spotify".
+    identity: String,
+    playing: bool,
+    title: String,
+    artist: String,
+}
+
+impl Player {
+    fn describe(&self) -> String {
+        match (self.title.is_empty(), self.artist.is_empty()) {
+            (false, false) => format!("{} — {} · {}", self.title, self.artist, self.identity),
+            (false, true) => format!("{} · {}", self.title, self.identity),
+            _ => self.identity.clone(),
+        }
+    }
+}
+
+fn session_bus() -> Option<gio::DBusConnection> {
+    gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()
+}
+
+fn get_property(
+    connection: &gio::DBusConnection,
+    bus_name: &str,
+    interface: &str,
+    property: &str,
+) -> Option<glib::Variant> {
+    let reply = connection
+        .call_sync(
+            Some(bus_name),
+            MPRIS_PATH,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&(interface, property).to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            300,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    // The reply is (v); unwrap the variant inside.
+    reply.child_value(0).as_variant()
+}
+
+/// The player to control: one that is playing, else the first one found.
+/// `playerctld`, a proxy for other players, is only used on its own.
+fn active_player() -> Option<Player> {
+    let connection = session_bus()?;
+    let names = connection
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "ListNames",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            300,
+            gio::Cancellable::NONE,
+        )
+        .ok()?
+        .get::<(Vec<String>,)>()?
+        .0;
+    let mut players: Vec<String> = names
+        .into_iter()
+        .filter(|name| name.starts_with(MPRIS_PREFIX))
+        .collect();
+    if players.len() > 1 {
+        players.retain(|name| !name.ends_with(".playerctld"));
+    }
+    let mut first: Option<Player> = None;
+    for bus_name in players {
+        // A player that does not answer is skipped rather than asked again
+        // for each property, which would hold up typing.
+        let Some(status) = get_property(&connection, &bus_name, MPRIS_PLAYER, "PlaybackStatus")
+            .and_then(|v| v.get::<String>())
+        else {
+            continue;
+        };
+        let identity = get_property(&connection, &bus_name, "org.mpris.MediaPlayer2", "Identity")
+            .and_then(|v| v.get::<String>())
+            .unwrap_or_else(|| {
+                bus_name
+                    .trim_start_matches(MPRIS_PREFIX)
+                    .split('.')
+                    .next()
+                    .unwrap_or("Player")
+                    .to_string()
+            });
+        let metadata = get_property(&connection, &bus_name, MPRIS_PLAYER, "Metadata")
+            .map(|m| glib::VariantDict::new(Some(&m)));
+        let lookup = |key: &str| -> Option<glib::Variant> {
+            metadata.as_ref().and_then(|m| m.lookup_value(key, None))
+        };
+        let title = lookup("xesam:title")
+            .and_then(|v| v.get::<String>())
+            .unwrap_or_default();
+        let artist = lookup("xesam:artist")
+            .and_then(|v| v.get::<Vec<String>>())
+            .map(|artists| artists.join(", "))
+            .unwrap_or_default();
+        let player = Player {
+            bus_name,
+            identity,
+            playing: status == "Playing",
+            title,
+            artist,
+        };
+        if player.playing {
+            return Some(player);
+        }
+        first.get_or_insert(player);
+    }
+    first
+}
+
+/// Media controls for a query like "pause" or "next", if a player is
+/// running, with whether the query is one of the command's words exactly.
+/// Nothing is looked up unless the query names a command.
+pub fn media_results(query: &str) -> Vec<(Extra, bool)> {
+    let commands = MediaCommand::matching(query);
+    if commands.is_empty() {
+        return Vec::new();
+    }
+    let Some(player) = active_player() else {
+        return Vec::new();
+    };
+    let typed = query.trim().to_lowercase();
+    commands
+        .into_iter()
+        .map(|command| {
+            let exact = command.keywords().contains(&typed.as_str());
+            let extra = Extra::Media {
+                command,
+                player: player.clone(),
+            };
+            (extra, exact)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// SSH
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostSource {
+    Config,
+    KnownHosts,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SshHost {
+    pub name: String,
+    pub port: Option<u16>,
+    pub source: HostSource,
+}
+
+impl SshHost {
+    /// What to pass to ssh.
+    fn target(&self) -> String {
+        match self.port {
+            Some(port) => format!("ssh://{}:{}", self.name, port),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// `Host` names from an ssh config, without patterns.
+fn config_hosts(text: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((keyword, rest)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
+        if !keyword.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        for name in rest.split_whitespace() {
+            let name = name.trim_matches('"');
+            if !name.is_empty() && !name.contains(['*', '?', '!']) && !hosts.iter().any(|h| h == name)
+            {
+                hosts.push(name.to_string());
+            }
+        }
+    }
+    hosts
+}
+
+/// Host names from a known_hosts file; hashed entries cannot be read.
+fn known_hosts(text: &str) -> Vec<(String, Option<u16>)> {
+    let mut hosts: Vec<(String, Option<u16>)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('|') || line.starts_with('@')
+        {
+            continue;
+        }
+        let Some(field) = line.split_whitespace().next() else {
+            continue;
+        };
+        for entry in field.split(',') {
+            let host = match entry.strip_prefix('[').and_then(|e| e.split_once("]:")) {
+                Some((name, port)) => match port.parse::<u16>() {
+                    Ok(port) => (name.to_string(), Some(port)),
+                    Err(_) => continue,
+                },
+                None => (entry.to_string(), None),
+            };
+            if !host.0.is_empty() && !host.0.contains(['*', '?']) && !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
+}
+
+fn all_hosts(ssh_dir: &Path) -> Vec<SshHost> {
+    let read = |name: &str| std::fs::read_to_string(ssh_dir.join(name)).unwrap_or_default();
+    let mut hosts: Vec<SshHost> = config_hosts(&read("config"))
+        .into_iter()
+        .map(|name| SshHost {
+            name,
+            port: None,
+            source: HostSource::Config,
+        })
+        .collect();
+    for (name, port) in known_hosts(&read("known_hosts")) {
+        // Addresses are rarely what anyone types; keep the names.
+        let is_address = name.parse::<std::net::IpAddr>().is_ok();
+        if is_address || hosts.iter().any(|h| h.name == name && h.port == port) {
+            continue;
+        }
+        hosts.push(SshHost {
+            name,
+            port,
+            source: HostSource::KnownHosts,
+        });
+    }
+    hosts
+}
+
+/// Hosts for `ssh <filter>`: configured ones first, then known ones; a
+/// typed `user@host` that is not listed can be connected to as well.
+pub fn ssh_results(filter: &str, limit: usize) -> Vec<Extra> {
+    let filter = filter.trim();
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let hosts = all_hosts(&home.join(".ssh"));
+    let mut found: Vec<(i64, usize, SshHost)> = hosts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, host)| {
+            if filter.is_empty() {
+                return Some((0, order, host));
+            }
+            // "user@host" filters by the host part.
+            let wanted = filter.rsplit('@').next().unwrap_or(filter);
+            Matcher::strict(wanted, &host.name).map(|score| (score, order, host))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut items: Vec<Extra> = found
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, host)| Extra::Ssh(host))
+        .collect();
+    let exact = items
+        .iter()
+        .any(|item| matches!(item, Extra::Ssh(host) if host.name == filter));
+    let plausible = !filter.is_empty()
+        && !filter.starts_with('-')
+        && !filter.contains(char::is_whitespace)
+        && filter
+            .chars()
+            .all(|c| c.is_alphanumeric() || "@.-_:[]".contains(c));
+    if plausible && !exact {
+        let typed = Extra::SshTyped(filter.to_string());
+        if items.is_empty() {
+            items.push(typed);
+        } else {
+            items.insert(1.min(items.len()), typed);
+        }
+    }
+    items
+}
+
+/// Open a terminal running ssh; it stays open only if ssh fails, so the
+/// error can be read.
+fn connect(target: &str) -> Result<(), String> {
+    let command = format!(
+        "ssh {} || {{ echo; echo 'Press Enter to close...'; read _; }}",
+        utils::shell_quote(target)
+    );
+    crate::terminal::Terminal::run_in_terminal(&command)
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Process {
+    pub pid: u32,
+    pub name: String,
+    pub command: String,
+}
+
+impl Process {
+    /// Ask the process to exit (SIGTERM), as `kill` does.
+    fn terminate(&self) -> Result<(), String> {
+        let status = Command::new("kill")
+            .arg("--")
+            .arg(self.pid.to_string())
+            .status()
+            .map_err(|e| format!("Could not run kill: {}", e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("Could not end {} ({})", self.name, self.pid))
+        }
+    }
+}
+
+fn own_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    uid_of(&status)
+}
+
+fn uid_of(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|uid| uid.parse().ok())
+}
+
+/// The current user's processes, without this one.
+fn own_processes() -> Vec<Process> {
+    let Some(uid) = own_uid() else {
+        return Vec::new();
+    };
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut processes = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(status) = std::fs::read_to_string(dir.join("status")) else {
+            continue;
+        };
+        if uid_of(&status) != Some(uid) {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(dir.join("cmdline")) else {
+            continue;
+        };
+        // Kernel threads have no command line.
+        if cmdline.is_empty() {
+            continue;
+        }
+        let name = std::fs::read_to_string(dir.join("comm"))
+            .map(|n| n.trim().to_string())
+            .unwrap_or_default();
+        let command: String = String::from_utf8_lossy(&cmdline)
+            .split('\0')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        processes.push(Process { pid, name, command });
+    }
+    processes
+}
+
+/// Processes for `kill <filter>`: by name, or by PID when a number is typed.
+pub fn kill_results(filter: &str, limit: usize) -> Vec<Extra> {
+    let filter = filter.trim();
+    if filter.is_empty() {
+        return Vec::new();
+    }
+    let by_pid = filter.parse::<u32>().ok();
+    let mut found: Vec<(i64, Process)> = own_processes()
+        .into_iter()
+        .filter_map(|process| {
+            if by_pid == Some(process.pid) {
+                return Some((2000, process));
+            }
+            let executable = process
+                .command
+                .split_whitespace()
+                .next()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or("")
+                .to_string();
+            [process.name.as_str(), executable.as_str()]
+                .into_iter()
+                .filter_map(|name| Matcher::strict(filter, name))
+                .max()
+                .map(|score| (score, process))
+        })
+        .collect();
+    // Best match first; among equals, the newest process (highest PID).
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.pid.cmp(&a.1.pid)));
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, process)| Extra::Kill(process))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_commands_are_found_by_their_words() {
+        assert_eq!(MediaCommand::matching("pause"), vec![MediaCommand::PlayPause]);
+        assert_eq!(MediaCommand::matching("next"), vec![MediaCommand::Next]);
+        assert_eq!(MediaCommand::matching("prev"), vec![MediaCommand::Previous]);
+        assert!(MediaCommand::matching("pl").is_empty());
+        assert!(MediaCommand::matching("firefox").is_empty());
+        assert_eq!(MediaCommand::matching("stop mu"), vec![MediaCommand::Stop]);
+    }
+
+    #[test]
+    fn ssh_config_hosts_skip_patterns() {
+        let config = "Host *\n  ServerAlias 30\nHost pi pi-lan\n  HostName 10.0.0.2\nhost=\"box\"\nHost !bad *.example.com\nMatch host x\n";
+        assert_eq!(config_hosts(config), vec!["pi", "pi-lan", "box"]);
+    }
+
+    #[test]
+    fn known_hosts_are_read_with_ports() {
+        let text = "github.com,140.82.121.4 ssh-ed25519 AAAA\n[pi.local]:2222 ssh-ed25519 AAAA\n|1|hashed= ssh-rsa AAAA\n# comment\n@revoked x ssh-rsa A\n";
+        assert_eq!(
+            known_hosts(text),
+            vec![
+                ("github.com".to_string(), None),
+                ("140.82.121.4".to_string(), None),
+                ("pi.local".to_string(), Some(2222)),
+            ]
+        );
+        let host = SshHost {
+            name: "pi.local".into(),
+            port: Some(2222),
+            source: HostSource::KnownHosts,
+        };
+        assert_eq!(host.target(), "ssh://pi.local:2222");
+    }
+
+    #[test]
+    fn processes_are_found_by_name_and_pid() {
+        let me = std::process::id();
+        // This process is never offered, so look for its parent instead.
+        let found = kill_results("cargo", 50);
+        assert!(found
+            .iter()
+            .all(|item| matches!(item, Extra::Kill(p) if p.pid != me)));
+        assert!(kill_results("", 10).is_empty());
+        assert_eq!(uid_of("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+    }
+}

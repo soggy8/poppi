@@ -8,6 +8,7 @@ mod config;
 mod context;
 mod conversions;
 mod emoji_picker;
+mod extras;
 mod files;
 mod history;
 mod markdown;

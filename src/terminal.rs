@@ -25,11 +25,19 @@ impl Terminal {
     }
 
     pub fn execute_command(command: &str) -> Result<(), String> {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         // Keep the terminal open so the output can be read.
-        let full_command = format!("{}; echo ''; echo 'Press Enter to close...'; read", command);
+        Self::run_in_terminal(&format!(
+            "{}; echo ''; echo 'Press Enter to close...'; read",
+            command
+        ))
+    }
+
+    /// Run a shell command in a new terminal window, which closes when the
+    /// command ends.
+    pub fn run_in_terminal(command: &str) -> Result<(), String> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         let terminal = Self::default_terminal()?;
-        let argv = Self::terminal_args(&terminal, &shell, &full_command);
+        let argv = Self::terminal_args(&terminal, &shell, command);
         utils::spawn_detached(Command::new(&terminal).args(argv))
     }
 

@@ -318,6 +318,11 @@ impl RowSlot {
                 self.apply_title(action.name(), context, true, false, false);
                 self.apply_subtitle(Some(action.description()));
             }
+            ResultItem::Extra(extra) => {
+                self.apply_icon(IconSpec::Symbolic(extra.icon()));
+                self.apply_title(&extra.title(), context, false, false, false);
+                self.apply_subtitle(Some(&extra.subtitle()));
+            }
             ResultItem::Confirm(action) => {
                 self.apply_icon(IconSpec::Symbolic("dialog-warning-symbolic"));
                 let title = format!("{} now?", action.name());
@@ -964,6 +969,7 @@ pub fn hints(
             ResultItem::History(_) => vec![("↵", "Recall")],
             ResultItem::ClearHistory => vec![("↵", "Clear")],
             ResultItem::System(action) => vec![("↵", action.name())],
+            ResultItem::Extra(extra) => vec![("↵", extra.verb())],
             ResultItem::Confirm(_) => vec![("↵", "Confirm")],
             ResultItem::Ask { .. } => vec![("↵", "Ask")],
             ResultItem::Transcript { turns } if chat_busy => {

@@ -141,6 +141,8 @@ pub enum ResultItem {
     /// A text from the clipboard history (pinned or transient).
     Clipboard(ClipboardEntry),
     System(SystemAction),
+    /// Media controls, SSH hosts, processes to end.
+    Extra(crate::extras::Extra),
     /// Second step for a system action that has no confirmation of its own.
     Confirm(SystemAction),
     /// Offer to send a question to a model (by name); nothing is sent
@@ -194,6 +196,8 @@ pub enum Mode {
     Settings,
     Reminders,
     Notes,
+    Ssh,
+    Processes,
 }
 
 impl Mode {
@@ -216,6 +220,8 @@ impl Mode {
             Mode::Settings => "Settings",
             Mode::Reminders => "Reminder",
             Mode::Notes => "Note",
+            Mode::Ssh => "SSH",
+            Mode::Processes => "Kill",
         }
     }
 }
@@ -901,6 +907,35 @@ impl LauncherState {
                 }
             }
             Intent::Terminal(command) => (Mode::Terminal, vec![ResultItem::Terminal(command)]),
+            Intent::Ssh(filter) => {
+                let mut items: Vec<ResultItem> = crate::extras::ssh_results(&filter, RESULT_LIMIT)
+                    .into_iter()
+                    .map(ResultItem::Extra)
+                    .collect();
+                if items.is_empty() {
+                    items.push(ResultItem::Info(
+                        "No SSH hosts yet: type one, like \"ssh user@host\"".to_string(),
+                    ));
+                }
+                self.highlight = filter;
+                (Mode::Ssh, items)
+            }
+            Intent::Kill(filter) => {
+                let mut items: Vec<ResultItem> = crate::extras::kill_results(&filter, RESULT_LIMIT)
+                    .into_iter()
+                    .map(ResultItem::Extra)
+                    .collect();
+                if items.is_empty() {
+                    let message = if filter.trim().is_empty() {
+                        "Type the name of a program to end, or its PID"
+                    } else {
+                        "None of your processes match"
+                    };
+                    items.push(ResultItem::Info(message.to_string()));
+                }
+                self.highlight = filter;
+                (Mode::Processes, items)
+            }
             Intent::Files(filter) => {
                 let stale = self
                     .file_index_built
@@ -1237,6 +1272,16 @@ impl LauncherState {
                 items.insert(0, ResultItem::System(action));
             } else {
                 items.push(ResultItem::System(action));
+            }
+        }
+
+        // "pause", "next": control the media player that is running.
+        // Typing a command's word exactly ("pause") puts it first.
+        for (extra, exact) in crate::extras::media_results(query).into_iter().rev() {
+            if exact {
+                items.insert(0, ResultItem::Extra(extra));
+            } else {
+                items.push(ResultItem::Extra(extra));
             }
         }
 

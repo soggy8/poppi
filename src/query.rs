@@ -61,6 +61,10 @@ pub enum Intent {
     },
     /// An explicitly prefixed terminal command, prefix removed.
     Terminal(String),
+    /// `ssh` with an optional host filter.
+    Ssh(String),
+    /// `kill` with a process name or PID.
+    Kill(String),
     Apps(String),
 }
 
@@ -212,11 +216,12 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
         return Intent::Windows(filter.to_string());
     }
 
-    let engines: [(Engine, &[&str], bool); 4] = [
+    let engines: [(Engine, &[&str], bool); 5] = [
         (Engine::Youtube, &["yt", "youtube"], options.youtube),
         (Engine::Chatgpt, &["gpt", "chatgpt"], options.chatgpt),
         (Engine::Google, &["google"], true),
         (Engine::DuckDuckGo, &["ddg"], true),
+        (Engine::Wikipedia, &["wiki", "wp"], true),
     ];
     for (engine, keywords, enabled) in engines {
         if !enabled {
@@ -248,6 +253,13 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
 
     if query.starts_with('/') || query == "~" || query.starts_with("~/") {
         return Intent::Path(query.to_string());
+    }
+
+    if let Some(filter) = strip_keyword(query, "ssh") {
+        return Intent::Ssh(filter.to_string());
+    }
+    if let Some(filter) = strip_keyword(query, "kill") {
+        return Intent::Kill(filter.to_string());
     }
 
     if let Some(command) = terminal_command(query) {
@@ -356,6 +368,17 @@ mod tests {
             }
         );
         assert_eq!(p("yt"), Intent::Apps("yt".into()));
+        assert_eq!(
+            p("wiki rust language"),
+            Intent::Search {
+                engine: Engine::Wikipedia,
+                query: "rust language".into()
+            }
+        );
+        assert_eq!(p("ssh"), Intent::Ssh("".into()));
+        assert_eq!(p("ssh pi"), Intent::Ssh("pi".into()));
+        assert_eq!(p("kill fire"), Intent::Kill("fire".into()));
+        assert_eq!(p("killall"), Intent::Apps("killall".into()));
         assert_eq!(p("google"), Intent::Apps("google".into()));
     }
 

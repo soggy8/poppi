@@ -9,14 +9,16 @@ pub enum Engine {
     DuckDuckGo,
     Youtube,
     Chatgpt,
+    Wikipedia,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 4] = [
+    pub const ALL: [Engine; 5] = [
         Engine::Google,
         Engine::DuckDuckGo,
         Engine::Youtube,
         Engine::Chatgpt,
+        Engine::Wikipedia,
     ];
 
     /// The name used in the config file.
@@ -26,6 +28,7 @@ impl Engine {
             Engine::DuckDuckGo => "duckduckgo",
             Engine::Youtube => "youtube",
             Engine::Chatgpt => "chatgpt",
+            Engine::Wikipedia => "wikipedia",
         }
     }
 
@@ -35,6 +38,7 @@ impl Engine {
             Engine::DuckDuckGo => "DuckDuckGo",
             Engine::Youtube => "YouTube",
             Engine::Chatgpt => "ChatGPT",
+            Engine::Wikipedia => "Wikipedia",
         }
     }
 
@@ -47,7 +51,7 @@ impl Engine {
         match self {
             Engine::Youtube => config.youtube_enabled,
             Engine::Chatgpt => config.chatgpt_enabled,
-            Engine::Google | Engine::DuckDuckGo => true,
+            Engine::Google | Engine::DuckDuckGo | Engine::Wikipedia => true,
         }
     }
 
@@ -58,6 +62,11 @@ impl Engine {
             Engine::DuckDuckGo => format!("https://duckduckgo.com/?q={}", q),
             Engine::Youtube => format!("https://www.youtube.com/results?search_query={}", q),
             Engine::Chatgpt => format!("https://chatgpt.com/?q={}", q),
+            // Special:Search goes straight to the article when one matches.
+            Engine::Wikipedia => format!(
+                "https://en.wikipedia.org/wiki/Special:Search?search={}&go=Go",
+                q
+            ),
         }
     }
 }

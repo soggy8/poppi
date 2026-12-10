@@ -171,15 +171,20 @@ The chip on the right of the search bar names the mode your text is in, and the 
    - Opens your terminal (`$TERMINAL`, then the system default) and keeps it open after the command finishes.
    - Without a prefix, a command found on `$PATH` is listed after any matching apps.
 
-10. **Web Search**: `yt rust tutorial`, `gpt explain lifetimes`, `google rust gtk4`, `ddg privacy`
+10. **Web Search**: `yt rust tutorial`, `gpt explain lifetimes`, `google rust gtk4`, `ddg privacy`, `wiki skopje`
 
-11. **Aliases**: whatever you define in settings or under `[aliases]`. `gh gtk4 rust`
+11. **Media, SSH and processes**
+   - `play`, `pause`, `next`, `prev`: control the music or video that is playing (any MPRIS player: Spotify, browsers, mpv…). The row shows the track.
+   - `ssh`, `ssh pi`: hosts from `~/.ssh/config` and `known_hosts`; Enter connects in your terminal. Any `user@host` can be typed too.
+   - `kill firefox`, `kill 1234`: your own processes by name or PID; Enter ends the one highlighted (SIGTERM).
 
-12. **History**: `history` lists past queries (Enter puts one back in the bar), `history yt` filters, `history clear` forgets them. App launches and window switches are not recorded.
+12. **Aliases**: whatever you define in settings or under `[aliases]`. `gh gtk4 rust`
 
-13. **Reminders**: `remind 10m tea`, `remind me in an hour to stretch`, `remind me at 3pm to call Ana`, `remind me to check the oven in 10 minutes`. A desktop notification shows when it is due; `reminders` lists them (Enter cancels one). Reminders are saved, so one that comes due while Poppi is not running shows as missed when it starts.
+13. **History**: `history` lists past queries (Enter puts one back in the bar), `history yt` filters, `history clear` forgets them. App launches and window switches are not recorded.
 
-14. **Notes**: `note buy milk` adds a timestamped line to `~/Documents/Poppi notes.md`; `note` alone opens the file.
+14. **Reminders**: `remind 10m tea`, `remind me in an hour to stretch`, `remind me at 3pm to call Ana`, `remind me to check the oven in 10 minutes`. A desktop notification shows when it is due; `reminders` lists them (Enter cancels one). Reminders are saved, so one that comes due while Poppi is not running shows as missed when it starts.
+
+15. **Notes**: `note buy milk` adds a timestamped line to `~/Documents/Poppi notes.md`; `note` alone opens the file.
 
 15. **Settings and setup**: `settings`, `setup`
 

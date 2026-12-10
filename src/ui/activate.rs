@@ -69,6 +69,10 @@ impl Launcher {
                 self.render();
                 return;
             }
+            ResultItem::Extra(extra) => {
+                remember = false;
+                extra.run()
+            }
             ResultItem::System(action) | ResultItem::Confirm(action) => {
                 remember = false;
                 action.run()

@@ -37,6 +37,7 @@ fn kind(item: &ResultItem) -> &'static str {
         ResultItem::ClearHistory => "clear-history",
         ResultItem::Clipboard(_) => "clipboard",
         ResultItem::System(_) => "system",
+        ResultItem::Extra(_) => "extra",
         ResultItem::Confirm(_) => "confirm",
         ResultItem::Ask { .. } => "ask",
         ResultItem::Transcript { .. } => "transcript",
