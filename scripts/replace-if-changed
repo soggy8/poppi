@@ -1,0 +1,11 @@
+#!/bin/sh
+# replace-if-changed NEW TARGET: move NEW over TARGET in one rename, or
+# drop NEW when TARGET already has the same content (no change to watch).
+set -eu
+new=$1
+target=$2
+if [ -f "$target" ] && cmp -s "$new" "$target"; then
+    rm -f "$new"
+else
+    mv -f "$new" "$target"
+fi
