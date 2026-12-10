@@ -33,6 +33,9 @@ poppi_launcher/
 │   ├── window_switcher.rs  # Window listing and activation
 │   ├── calculator.rs       # Expression evaluator
 │   ├── units.rs            # Unit conversion, exchange rates
+│   ├── conversions.rs      # Bases, colours, dates and times, Unix time, checksums
+│   ├── extras.rs           # Media keys (MPRIS), SSH hosts, kill processes, caffeine
+│   ├── scripts.rs          # User script extensions in ~/.config/poppi_launcher/scripts
 │   ├── markdown.rs         # Markdown -> structured prose/code blocks + Pango markup
 │   ├── emoji_picker.rs     # Emoji search and insertion
 │   ├── clipboard.rs        # In-memory clipboard history
@@ -105,6 +108,25 @@ All state lives on the GTK main thread (`Rc<RefCell<..>>`). Blocking jobs
 transcribing speech) run through `gio::spawn_blocking`. AI output arrives on a channel from a reader
 thread and is drained by a GLib timer that updates only the active turn's
 widgets in place (`sync_streaming_chat`).
+
+Remote flags (`--settings`, `--setup`, `--quit`) call the running instance's
+exported actions with a plain D-Bus `org.gtk.Actions.Activate`, so they never
+register a second application; with nothing running they start one that does
+the same at first activation.
+
+### Speed
+
+- The daemon builds and realizes the window, loads apps and preloads every
+  app icon into a small texture (`rows::cache_icon`), all before the first
+  show. Rows then draw an upload instead of decoding SVGs.
+- GTK's Cairo renderer is the default (`utils::use_software_renderer`): for a
+  small, mostly-text window it starts faster and keeps ~40 MB less resident
+  than GL. `GSK_RENDERER` set by the user wins, and Poppi's own choice is
+  removed from the environment of everything it launches.
+- After the file index and icon preload, `malloc_trim` hands freed heap back.
+- `POPPI_TRACE=1` logs per-keystroke resolve and show times, the first
+  frame, and any frame that takes over 4 ms.
+- The input region is the card, so the shadow margin never eats clicks.
 
 The config file is watched with a `gio::FileMonitor`; a valid change replaces
 the shared `Config`, invalidates affected caches, reapplies the stylesheet and
