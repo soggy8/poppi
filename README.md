@@ -286,6 +286,7 @@ width = 640                   # px; height follows the results
 [behavior]
 close_on_focus_loss = true
 keep_last_query = false       # open with the last search, selected (as Albert does)
+show_most_used = true         # list most-used apps before typing; false: just the bar, centred, growing up and down as results come
 stay_resident = true          # keep running in the background for instant startup
 max_results = 5               # rows visible at once; longer lists scroll
 history_size = 50             # remembered queries, 0 = off

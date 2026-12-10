@@ -823,6 +823,7 @@ impl LauncherState {
         }
 
         let (mode, results) = match query::parse(query, &options) {
+            Intent::Empty if !config.behavior.show_most_used => (Mode::Empty, Vec::new()),
             Intent::Empty => (
                 Mode::Empty,
                 self.apps
@@ -2088,6 +2089,16 @@ mod tests {
         config.calculator.currency = false;
         s.update("100 usd in eur", &config);
         assert_eq!(s.mode, Mode::Apps);
+    }
+
+    #[test]
+    fn an_empty_bar_can_list_nothing() {
+        let mut s = state();
+        let mut config = Config::default();
+        config.behavior.show_most_used = false;
+        s.update("", &config);
+        assert_eq!(s.mode, Mode::Empty);
+        assert!(s.results.is_empty());
     }
 
     #[test]

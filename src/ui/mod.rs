@@ -132,6 +132,7 @@ struct Launcher {
     emoji_grid: Grid,
     results_container: GtkBox,
     scrolled: ScrolledWindow,
+    footer: GtkBox,
     footer_status: Label,
     footer_keys: GtkBox,
     config: Rc<RefCell<Config>>,
@@ -364,6 +365,7 @@ impl Launcher {
             emoji_grid,
             results_container,
             scrolled,
+            footer,
             footer_status,
             footer_keys,
             config,
@@ -1341,13 +1343,27 @@ impl Launcher {
 
     fn resize_window_to_content(&self) {
         let width = self.window_width();
-        let height = self
-            .window
-            .child()
+        let content = self.window.child();
+        let height = content
+            .as_ref()
             .map(|content| content.measure(gtk::Orientation::Vertical, width).1)
             .unwrap_or(INITIAL_HEIGHT);
-        let height = if self.placing.get() {
-            let rows = self.config.borrow().behavior.max_results as i32;
+        let (rows, centred) = {
+            let behavior = &self.config.borrow().behavior;
+            // Opening on just the bar: it sits in the middle of the screen
+            // and the card grows from there, up and down, as results come.
+            // The window keeps the height of a full list (the compositor
+            // centres it); the card is centred inside, the rest transparent.
+            (behavior.max_results as i32, !behavior.show_most_used)
+        };
+        if let Some(content) = &content {
+            content.set_valign(if centred {
+                gtk::Align::Center
+            } else {
+                gtk::Align::Start
+            });
+        }
+        let height = if self.placing.get() || centred {
             height.max(PLACEMENT_BASE_HEIGHT + rows * PLACEMENT_ROW_HEIGHT)
         } else {
             height
@@ -1631,6 +1647,15 @@ impl Launcher {
             String::new()
         };
         self.footer_status.set_text(&status);
+        // An empty bar with nothing listed is just the bar.
+        let bare = query.is_empty()
+            && count == 0
+            && !in_chat
+            && !in_actions
+            && self.footer_notice.borrow().is_none()
+            && !self.recording()
+            && !self.dictating();
+        self.footer.set_visible(!bare);
 
         let desired = if self.recording() {
             vec![("↵", "Finish"), ("Esc", "Cancel")]

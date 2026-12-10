@@ -61,6 +61,9 @@ pub struct BehaviorConfig {
     /// Show the last search again, selected, when the launcher opens
     /// (typing replaces it; Enter repeats it). Off: it opens empty.
     pub keep_last_query: bool,
+    /// List the most used apps while the bar is empty. Off: only the bar
+    /// shows until something is typed.
+    pub show_most_used: bool,
     /// Terminal for commands and "Open Terminal Here", e.g. "kitty".
     /// Empty: $TERMINAL, then the desktop's default.
     pub terminal: String,
@@ -209,6 +212,7 @@ impl Default for BehaviorConfig {
             max_results: 5,
             history_size: 50,
             keep_last_query: false,
+            show_most_used: true,
             terminal: String::new(),
         }
     }
