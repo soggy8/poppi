@@ -13,7 +13,16 @@ if [ $# -ne 1 ]; then
 fi
 
 binding=$1
-command=${POPPI_COMMAND:-poppi_launcher}
+# GNOME runs shortcuts with the session's PATH, which often lacks
+# ~/.local/bin: use the full path unless it is installed system-wide.
+default_command=poppi_launcher
+if found=$(command -v poppi_launcher 2>/dev/null); then
+    case $(dirname "$found") in
+        /usr/bin | /usr/local/bin | /bin) ;;
+        *) default_command=$found ;;
+    esac
+fi
+command=${POPPI_COMMAND:-$default_command}
 schema=org.gnome.settings-daemon.plugins.media-keys
 base=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
 entry_schema=$schema.custom-keybinding
