@@ -88,8 +88,6 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Spawn a process we never talk to again, reaping it in the background so a
-/// long-running launcher does not collect zombies.
 /// Add the usual per-user program folders (~/.local/bin, ~/.cargo/bin…) to
 /// PATH when they exist and are missing. Started at login or from a
 /// shortcut, Poppi gets the session's PATH, which often lacks them, and
@@ -196,6 +194,8 @@ pub fn limit_malloc_arenas() {
     }
 }
 
+/// Spawn a process we never talk to again, reaping it in the background so a
+/// long-running launcher does not collect zombies.
 pub fn spawn_detached(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = clean_child_env(command)
