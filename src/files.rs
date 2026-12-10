@@ -1374,8 +1374,9 @@ mod bench {
         };
         let mut index = build_index(&config.files);
         for round in 0..6 {
+            // The old index is dropped only once the new one is built.
             let next = build_index(&config.files);
-            index = next;
+            drop(std::mem::replace(&mut index, next));
             crate::utils::release_free_memory();
             println!("round {round}: {} entries, {}", index.len(), rss());
         }
