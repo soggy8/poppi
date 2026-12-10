@@ -148,6 +148,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
 2. **Files**: `f report`, `file annual report`
    - Searches file and folder names under the configured roots (your home directory by default), skipping `.gitignore`-matched clutter by default. Recently modified files and ones you opened from here rank higher. The index is built in parallel on a worker thread, watched for directory changes, and refreshed in the background.
    - Type a path to browse instead: `~/`, `~/Doc`, `/etc/`. Tab completes, Enter opens.
+   - Without the prefix, up to three files whose names start with (a word of) what you typed are listed under the apps, as in Albert. Turn this off in Settings → Features or with `in_main_search = false` under `[files]`.
 
 3. **Window Switcher**: `sw` or `switch`, optionally followed by a filter. `sw kit`
 
@@ -284,9 +285,10 @@ close_on_focus_loss = true
 stay_resident = true          # keep running in the background for instant startup
 max_results = 5               # rows visible at once; longer lists scroll
 history_size = 50             # remembered queries, 0 = off
+terminal = ""                 # e.g. "kitty"; empty: $TERMINAL, then the desktop default
 
 [search]
-default_engine = "google"     # google, duckduckgo, youtube or chatgpt
+default_engine = "google"     # google, duckduckgo, youtube, chatgpt or wikipedia
 youtube_enabled = true
 chatgpt_enabled = true
 
@@ -336,6 +338,7 @@ max_depth = 6                 # levels below each root
 include_hidden = false
 respect_gitignore = true      # skip paths ignored by .gitignore
 exclude = ["node_modules", "target", "__pycache__", "venv", "snap"]
+in_main_search = true         # also list matching files under the apps
 
 [clipboard]
 enabled = true

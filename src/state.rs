@@ -36,6 +36,8 @@ const EMOJI_RECENT: usize = 16;
 pub const RESULT_LIMIT: usize = 50;
 /// The file index is rebuilt in the background when older than this.
 const FILE_INDEX_MAX_AGE: Duration = Duration::from_secs(300);
+/// Files listed under the apps in the main search.
+const MAIN_SEARCH_FILES: usize = 3;
 const MIN_FILE_QUERY: usize = 2;
 const MIN_GREP_QUERY: usize = 3;
 
@@ -446,7 +448,9 @@ impl LauncherState {
         &self.matcher
     }
 
-    pub fn set_file_index(&mut self, entries: Vec<FileEntry>) {
+    pub fn set_file_index(&mut self, mut entries: Vec<FileEntry>) {
+        // Kept for the life of the process: drop the growth slack.
+        entries.shrink_to_fit();
         self.file_index = Some(Arc::new(entries));
         self.file_index_built = Some(Instant::now());
         self.file_index_loading = false;
@@ -995,7 +999,16 @@ impl LauncherState {
                 (Mode::Script, items)
             }
             Intent::Apps(query) => {
-                let items = self.app_results(&query, config);
+                let mut items = self.app_results(&query, config);
+                let files = self.main_search_files(&query, config, &mut needs);
+                if !files.is_empty() {
+                    // After apps and commands, before the web searches.
+                    let at = items
+                        .iter()
+                        .position(|item| matches!(item, ResultItem::Search { .. }))
+                        .unwrap_or(items.len());
+                    items.splice(at..at, files);
+                }
                 self.highlight = query;
                 (Mode::Apps, items)
             }
@@ -1109,6 +1122,53 @@ impl LauncherState {
                     .collect()
             }
         }
+    }
+
+    /// A few files named like the query, for the main search. Only strong
+    /// name matches (a word of the name starts with it) are shown.
+    fn main_search_files(
+        &mut self,
+        query: &str,
+        config: &Config,
+        needs: &mut Needs,
+    ) -> Vec<ResultItem> {
+        if !config.files.enabled
+            || !config.files.in_main_search
+            || query.trim().chars().count() < MIN_FILE_QUERY.max(3)
+        {
+            return Vec::new();
+        }
+        let stale = self
+            .file_index_built
+            .map(|built| built.elapsed() > FILE_INDEX_MAX_AGE)
+            .unwrap_or(true);
+        if stale && !self.file_index_loading {
+            self.file_index_loading = true;
+            needs.files = true;
+        }
+        let Some(index) = &self.file_index else {
+            return Vec::new();
+        };
+        files::search_matching(
+            query,
+            index,
+            &self.usage,
+            usage::now(),
+            MAIN_SEARCH_FILES,
+            800,
+        )
+        .into_iter()
+        .map(|entry| ResultItem::File(entry.clone()))
+        .collect()
+    }
+
+    /// Start building the file index ahead of the first search.
+    pub fn wants_file_index(&mut self, config: &Config) -> bool {
+        if !config.files.enabled || self.file_index.is_some() || self.file_index_loading {
+            return false;
+        }
+        self.file_index_loading = true;
+        true
     }
 
     fn file_results(&self, filter: &str) -> Vec<ResultItem> {
@@ -1356,24 +1416,140 @@ mod tests {
         let mut s = state();
         let config = Config::default();
         let seeds = [
-            "2+", "((((", "))))", "2^999999", "9999999999999999999999!", "170!", "171!",
-            "-0", "1/0", "0/0", "sqrt(-1)", "ln 0", "log(-5)", "1e999", "1e-999", "2e",
-            ".", "..", "...", "5 . 5", "1,000.5 + 2", "10%%", "% 5", "50% of",
-            "5 km in", "in miles", "5 in in in", "100 f to c to k", "20 usd to", "€", "10 € in $",
-            "0x", "0xg", "0b2", "0o9", "#", "#ff", "#ggg", "rgb(", "rgb(300,300,300)", "hsl(1,2,3",
-            "12:00", "25:61 utc in cet", "now in", "time in mars", "99:99 pm in tokyo",
-            "remind", "remind me", "remind me in", "remind 0m x", "remind 99999999h x",
-            "remind me at 25pm to x", "remind me to", "note", "note  ", "sw", "sw ⌘",
-            "clip", "cb ", "f", "f ", "g ", "~", "~/", "/", "//", "/proc/self/", "~nobody/",
-            ">", "$", "!", "term", "ssh", "ssh -oProxyCommand=x", "ssh 'a", "kill", "kill 0",
-            "kill 99999999999", "kill -9", "md5", "md5 ", "sha256 ü", "tr", "tr  to german",
-            "tr x to", "wiki", "caffeine 0m", "caffeine 99999h", "awake 1.5.5h", "keep", "keep a",
-            "pause", "next", ":", "::", "emoji", "history", "history clear", "?", "??", "a?",
-            "ask", "ai ", "haiku", "haiku ?", "poppi settings", "yt", "gpt ", "ddg",
-            "ŞŞŞ", "ǅ", "İ", "ß", "ﬃ", "🦀", "👨‍👩‍👧‍👦", "e\u{301}", "\u{200b}", "\u{feff}x",
-            "\t", "a\tb", "\n", "\0", "\u{10ffff}", "ab\u{0}cd", "日本語 in english",
-            "1765324800", "4102444800", "0000000000", "-1765324800",
-            "time", "date", "unix", "unix time",
+            "2+",
+            "((((",
+            "))))",
+            "2^999999",
+            "9999999999999999999999!",
+            "170!",
+            "171!",
+            "-0",
+            "1/0",
+            "0/0",
+            "sqrt(-1)",
+            "ln 0",
+            "log(-5)",
+            "1e999",
+            "1e-999",
+            "2e",
+            ".",
+            "..",
+            "...",
+            "5 . 5",
+            "1,000.5 + 2",
+            "10%%",
+            "% 5",
+            "50% of",
+            "5 km in",
+            "in miles",
+            "5 in in in",
+            "100 f to c to k",
+            "20 usd to",
+            "€",
+            "10 € in $",
+            "0x",
+            "0xg",
+            "0b2",
+            "0o9",
+            "#",
+            "#ff",
+            "#ggg",
+            "rgb(",
+            "rgb(300,300,300)",
+            "hsl(1,2,3",
+            "12:00",
+            "25:61 utc in cet",
+            "now in",
+            "time in mars",
+            "99:99 pm in tokyo",
+            "remind",
+            "remind me",
+            "remind me in",
+            "remind 0m x",
+            "remind 99999999h x",
+            "remind me at 25pm to x",
+            "remind me to",
+            "note",
+            "note  ",
+            "sw",
+            "sw ⌘",
+            "clip",
+            "cb ",
+            "f",
+            "f ",
+            "g ",
+            "~",
+            "~/",
+            "/",
+            "//",
+            "/proc/self/",
+            "~nobody/",
+            ">",
+            "$",
+            "!",
+            "term",
+            "ssh",
+            "ssh -oProxyCommand=x",
+            "ssh 'a",
+            "kill",
+            "kill 0",
+            "kill 99999999999",
+            "kill -9",
+            "md5",
+            "md5 ",
+            "sha256 ü",
+            "tr",
+            "tr  to german",
+            "tr x to",
+            "wiki",
+            "caffeine 0m",
+            "caffeine 99999h",
+            "awake 1.5.5h",
+            "keep",
+            "keep a",
+            "pause",
+            "next",
+            ":",
+            "::",
+            "emoji",
+            "history",
+            "history clear",
+            "?",
+            "??",
+            "a?",
+            "ask",
+            "ai ",
+            "haiku",
+            "haiku ?",
+            "poppi settings",
+            "yt",
+            "gpt ",
+            "ddg",
+            "ŞŞŞ",
+            "ǅ",
+            "İ",
+            "ß",
+            "ﬃ",
+            "🦀",
+            "👨‍👩‍👧‍👦",
+            "e\u{301}",
+            "\u{200b}",
+            "\u{feff}x",
+            "\t",
+            "a\tb",
+            "\n",
+            "\0",
+            "\u{10ffff}",
+            "ab\u{0}cd",
+            "日本語 in english",
+            "1765324800",
+            "4102444800",
+            "0000000000",
+            "-1765324800",
+            "time",
+            "date",
+            "unix",
+            "unix time",
         ];
         let long = "x".repeat(5000);
         let long_math = "1+".repeat(2000) + "1";

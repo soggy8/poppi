@@ -173,6 +173,11 @@ pub fn warm_up(app: &Application, config: &Rc<RefCell<Config>>, config_error: Op
             // Create the surface and renderer now rather than on the first
             // shortcut press, which would otherwise take three times as long.
             WidgetExt::realize(&launcher.window);
+            // Index files in the background so the first search finds them.
+            let config = launcher.config.borrow().clone();
+            if launcher.state.borrow_mut().wants_file_index(&config) {
+                launcher.load_file_index(&config);
+            }
             *slot.borrow_mut() = Some(launcher);
         }
     });
@@ -974,6 +979,7 @@ impl Launcher {
                 .await
                 .unwrap_or_default();
             this.state.borrow_mut().set_file_index(entries);
+            crate::utils::release_free_memory();
             this.refresh_if_visible();
         });
     }

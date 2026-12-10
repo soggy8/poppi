@@ -174,6 +174,9 @@ pub struct FilesConfig {
     pub respect_gitignore: bool,
     /// Directory or file names that are skipped entirely.
     pub exclude: Vec<String>,
+    /// Also list a few files whose names match well under the apps,
+    /// without the `f` prefix.
+    pub in_main_search: bool,
 }
 
 impl Default for ThemeConfig {
@@ -339,6 +342,7 @@ impl Default for FilesConfig {
             exclude: ["node_modules", "target", "__pycache__", "venv", "snap"]
                 .map(String::from)
                 .to_vec(),
+            in_main_search: true,
         }
     }
 }

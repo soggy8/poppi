@@ -348,6 +348,11 @@ impl SettingsWindow {
             "Enable file search (f name)",
             current.files.enabled,
         );
+        let files_in_main = check(
+            &main_box,
+            "Also show matching files under the apps, without f",
+            current.files.in_main_search,
+        );
         let files_hidden = check(
             &main_box,
             "Include hidden files",
@@ -539,6 +544,7 @@ impl SettingsWindow {
                 config.calculator.currency = currency.is_active();
                 config.files.enabled = files_enabled.is_active();
                 config.files.include_hidden = files_hidden.is_active();
+                config.files.in_main_search = files_in_main.is_active();
                 config.files.respect_gitignore = files_gitignore.is_active();
                 config.clipboard.enabled = clipboard_enabled.is_active();
                 config.voice.enabled = voice_enabled.is_active();

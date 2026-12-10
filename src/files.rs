@@ -578,6 +578,19 @@ pub fn search<'a>(
     now: u64,
     limit: usize,
 ) -> Vec<&'a FileEntry> {
+    search_matching(query, entries, usage, now, limit, i64::MIN)
+}
+
+/// Like `search`, keeping only names that match at least `min_score`
+/// (see `Matcher`): 800 is a word of the name starting with the query.
+pub fn search_matching<'a>(
+    query: &str,
+    entries: &'a [FileEntry],
+    usage: &Usage,
+    now: u64,
+    limit: usize,
+    min_score: i64,
+) -> Vec<&'a FileEntry> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -587,6 +600,7 @@ pub fn search<'a>(
             .iter()
             .filter_map(|entry| {
                 Matcher::strict(&query, &entry.name_lower)
+                    .filter(|score| *score >= min_score)
                     // Prefer files closer to the root among similar matches.
                     .map(|score| {
                         (

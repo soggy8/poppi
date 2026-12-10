@@ -111,6 +111,22 @@ pub fn clean_launch_context(context: &gtk::gio::AppLaunchContext) {
     }
 }
 
+/// Give memory freed by worker threads back to the system. glibc keeps
+/// each thread's freed memory in that thread's arena otherwise, so a
+/// resident process grows with every rebuild of a large index.
+pub fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+        }
+        // SAFETY: malloc_trim only inspects and releases glibc's free lists.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 pub fn spawn_detached(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = clean_child_env(command)
