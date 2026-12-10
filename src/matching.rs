@@ -29,6 +29,42 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
+/// Whether `a` and `b` differ by at most one typo: a letter added, left
+/// out, changed, or two neighbours swapped ("fiels" for "files").
+pub fn one_typo_apart(a: &[char], b: &[char]) -> bool {
+    let (n, m) = (a.len(), b.len());
+    if n.abs_diff(m) > 1 {
+        return false;
+    }
+    let mut i = 0;
+    while i < n && i < m && a[i] == b[i] {
+        i += 1;
+    }
+    if i == n && i == m {
+        return true;
+    }
+    let rest = |x: usize, y: usize| a.get(x..) == b.get(y..);
+    rest(i + 1, i + 1) // changed
+        || rest(i + 1, i) // added in a
+        || rest(i, i + 1) // left out of a
+        || (i + 1 < n && i + 1 < m && a[i] == b[i + 1] && a[i + 1] == b[i] && rest(i + 2, i + 2))
+}
+
+/// Whether `query` is one typo away from a word of `text`, or from the
+/// start of one ("firfox" for "firefox", "fiels" for "files").
+pub fn typo_match(query: &str, text: &str) -> bool {
+    let query: Vec<char> = query.chars().collect();
+    if query.len() < 4 {
+        return false;
+    }
+    words(text).any(|word| {
+        let word: Vec<char> = word.chars().collect();
+        (query.len() - 1..=query.len() + 1)
+            .filter(|&len| len <= word.len())
+            .any(|len| one_typo_apart(&query, &word[..len]))
+    })
+}
+
 fn length_penalty(text: &str) -> i64 {
     text.chars().count().min(50) as i64
 }
@@ -193,6 +229,25 @@ pub fn highlight(matcher: &Matcher, query: &str, text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_typos_are_forgiven_from_four_letters() {
+        assert!(typo_match("fiels", "files"));
+        assert!(typo_match("filesd", "files"));
+        assert!(typo_match("firfox", "firefox"));
+        assert!(typo_match("dsicord", "discord"));
+        assert!(typo_match("spotfy", "spotify"));
+        assert!(typo_match("blendr", "blender 4.2"));
+        assert!(typo_match("terminl", "gnome terminal"));
+        assert!(!typo_match("fles", "firefox"));
+        assert!(!typo_match("fis", "files"));
+        assert!(!typo_match("flies", "firefox"));
+        assert!(!typo_match("ifles", "zen browser"));
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        assert!(one_typo_apart(&chars("abcd"), &chars("abcd")));
+        assert!(one_typo_apart(&chars("abdc"), &chars("abcd")));
+        assert!(!one_typo_apart(&chars("badc"), &chars("abcd")));
+    }
 
     fn score(query: &str, text: &str) -> Option<i64> {
         Matcher::new().score(query, text)

@@ -297,6 +297,20 @@ impl AppLauncher {
             })
             .collect();
 
+        // Nothing matched: allow one typo in a word of an app's name.
+        if results.is_empty() && !several_words {
+            results = self
+                .apps
+                .iter()
+                .filter(|app| app.action.is_none() && !app.settings_panel)
+                .filter(|app| crate::matching::typo_match(&query, &app.name_lower))
+                .map(|app| {
+                    let learned = picks.get(&app.id).copied().unwrap_or(0);
+                    (app, 200 + usage.boost(&app.id) + learned)
+                })
+                .collect();
+        }
+
         // Stable sort: equal scores stay in alphabetical order.
         results.sort_by_key(|item| std::cmp::Reverse(item.1));
         results
