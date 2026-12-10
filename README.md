@@ -98,7 +98,7 @@ The setup sets this for you on GNOME. Poppi does not grab a global key itself, s
 scripts/setup-gnome-shortcut.sh '<Control>space'
 ```
 
-or add a custom shortcut by hand in Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts with the command `poppi_launcher`.
+or add a custom shortcut by hand in Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts with the command `poppi_launcher`. If it is installed in `~/.local/bin`, give the full path (`/home/you/.local/bin/poppi_launcher`): GNOME runs shortcuts with the session's PATH, which often does not include that folder. The setup and the script do this for you.
 
 ## 🚀 Usage
 
