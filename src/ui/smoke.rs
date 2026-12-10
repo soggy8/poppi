@@ -79,6 +79,8 @@ fn perform(launcher: &Rc<Launcher>, step: &str) {
     }
     match step {
         "<wait>" => {}
+        "<hide>" => launcher.dismiss(),
+        "<show>" => launcher.show(),
         "<down>" => press(gdk::Key::Down, none),
         "<up>" => press(gdk::Key::Up, none),
         "<tab>" => press(gdk::Key::Tab, none),

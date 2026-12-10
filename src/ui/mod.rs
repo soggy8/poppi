@@ -725,7 +725,7 @@ impl Launcher {
         });
     }
 
-    fn show(self: &Rc<Self>) {
+    pub(super) fn show(self: &Rc<Self>) {
         self.end_conversation();
         self.cancel_dictation();
         self.hands_free.set(false);
@@ -810,7 +810,7 @@ impl Launcher {
     /// Hide the launcher. In resident mode the process and window survive for
     /// the next invocation; otherwise the window closes and, once no other
     /// window (settings) is open, the application exits.
-    fn dismiss(&self) {
+    pub(super) fn dismiss(&self) {
         if self.dismissing.replace(true) {
             return;
         }
