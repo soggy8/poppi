@@ -771,7 +771,7 @@ impl Process {
             .status()
             .map_err(|e| format!("Could not run kill: {}", e))?;
         // The next `kill` search reads the list again, without this one.
-        RECENT_PROCESSES.with(|last| last.borrow_mut().take());
+        recent_processes_slot().take();
         if status.success() {
             Ok(())
         } else {
@@ -843,28 +843,56 @@ fn uid_of(status: &str) -> Option<u32> {
         .and_then(|uid| uid.parse().ok())
 }
 
-thread_local! {
-    static RECENT_PROCESSES: std::cell::RefCell<Option<(std::time::Instant, Vec<Process>)>> =
-        const { std::cell::RefCell::new(None) };
+/// The last reading of `own_processes`, and when it was taken.
+static RECENT_PROCESSES: std::sync::Mutex<Option<(std::time::Instant, Vec<Process>)>> =
+    std::sync::Mutex::new(None);
+
+fn recent_processes_slot(
+) -> std::sync::MutexGuard<'static, Option<(std::time::Instant, Vec<Process>)>> {
+    RECENT_PROCESSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// `own_processes`, read again only when the last reading is two seconds
 /// old: typing `kill zen` reads /proc (10 ms with 600 processes) once,
 /// not for every letter.
 fn recent_processes() -> Vec<Process> {
-    RECENT_PROCESSES.with(|last| {
-        let mut last = last.borrow_mut();
-        match &*last {
-            Some((when, processes)) if when.elapsed() < std::time::Duration::from_secs(2) => {
-                processes.clone()
-            }
-            _ => {
-                let processes = own_processes();
-                *last = Some((std::time::Instant::now(), processes.clone()));
-                processes
-            }
+    let mut last = recent_processes_slot();
+    match &*last {
+        Some((when, processes)) if when.elapsed() < std::time::Duration::from_secs(2) => {
+            processes.clone()
         }
-    })
+        _ => {
+            let processes = own_processes();
+            *last = Some((std::time::Instant::now(), processes.clone()));
+            processes
+        }
+    }
+}
+
+/// Read the process list on a worker thread while "kill" is being typed,
+/// so its first results need not wait for /proc.
+pub fn prefetch_processes() {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("poppi-processes".into())
+        .spawn(|| {
+            let fresh = recent_processes_slot()
+                .as_ref()
+                .is_some_and(|(when, _)| when.elapsed() < std::time::Duration::from_millis(1500));
+            if !fresh {
+                let processes = own_processes();
+                *recent_processes_slot() = Some((std::time::Instant::now(), processes));
+            }
+            RUNNING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    if spawned.is_err() {
+        RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// The current user's processes, without this one.

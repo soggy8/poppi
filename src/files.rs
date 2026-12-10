@@ -2,7 +2,7 @@
 //! (`~/Doc`, `/etc/`) straight from the file system.
 
 use crate::config::FilesConfig;
-use crate::matching::Matcher;
+use crate::matching::StrictQuery;
 use crate::usage::Usage;
 use gtk::gio;
 use gtk::prelude::*;
@@ -15,8 +15,6 @@ use std::sync::Arc;
 /// Upper bound on indexed entries; the walk is breadth-first, so when the
 /// cap is hit it is the deepest files that are left out.
 const MAX_ENTRIES: usize = 200_000;
-/// Indexes at least this large are searched on several threads.
-const PARALLEL_SEARCH_MIN: usize = 20_000;
 /// Largest `.gitignore` file read during indexing.
 const MAX_GITIGNORE_BYTES: u64 = 65_536;
 /// Upper bound on directories watched for live invalidation.
@@ -34,9 +32,27 @@ const MAX_GREP_FILES: usize = 25_000;
 pub struct FileIndex {
     /// The bytes of every path, one after another.
     paths: Vec<u8>,
-    /// Every lowercase name, one after another.
+    /// Every lowercase name, one after another, in the order of `items`.
     lowers: String,
     items: Vec<Item>,
+    narrowing: Narrowing,
+}
+
+/// The files whose names held the last query. Typing on only narrows the
+/// matches, so the next keystroke checks these instead of every name.
+#[derive(Default)]
+struct Narrowing(std::sync::Mutex<Option<(String, Vec<u32>)>>);
+
+impl std::fmt::Debug for Narrowing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Narrowing")
+    }
+}
+
+impl PartialEq for Narrowing {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,10 +107,6 @@ impl<'a> Indexed<'a> {
 
     fn modified(self) -> u64 {
         u64::from(self.item.modified)
-    }
-
-    fn usage_id(self) -> String {
-        format!("file:{}", self.path().display())
     }
 
     /// An owned copy, for a result row.
@@ -171,6 +183,67 @@ impl FileIndex {
         }
         index.shrink();
         index
+    }
+
+    /// Positions of the files whose lowercase name contains every word of
+    /// `query` (lowercase, trimmed), in index order.
+    fn containing(&self, query: &str) -> Vec<u32> {
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let Some(longest) = words.iter().copied().max_by_key(|word| word.len()) else {
+            return Vec::new();
+        };
+        let holds_all = |position: usize| {
+            let name = self.get(position).name_lower();
+            words.iter().all(|word| name.contains(word))
+        };
+        let mut narrowing = self.narrowing.0.lock().unwrap_or_else(|e| e.into_inner());
+        let found: Vec<u32> = match narrowing.as_ref() {
+            // Every name holding the new query held the one it extends.
+            Some((previous, positions)) if query.starts_with(previous.as_str()) => positions
+                .iter()
+                .copied()
+                .filter(|&position| holds_all(position as usize))
+                .collect(),
+            _ => {
+                // One pass over all the names for the longest word: the
+                // names are stored back to back, so a hit is mapped to its
+                // file and must not run on into the next name.
+                let finder = memchr::memmem::Finder::new(longest.as_bytes());
+                let names = self.lowers.as_bytes();
+                let mut found = Vec::new();
+                let mut from = 0;
+                let mut first_item = 0;
+                while let Some(offset) = finder.find(&names[from..]) {
+                    let hit = from + offset;
+                    // Hits only move forward: gallop from the last one.
+                    let starts_by = |position: usize| {
+                        self.items
+                            .get(position)
+                            .is_some_and(|item| item.lower_start as usize <= hit)
+                    };
+                    let mut step = 1;
+                    while starts_by(first_item + step) {
+                        step *= 2;
+                    }
+                    let window = &self.items[first_item..self.items.len().min(first_item + step)];
+                    first_item +=
+                        window.partition_point(|item| item.lower_start as usize <= hit) - 1;
+                    let item = &self.items[first_item];
+                    let end = item.lower_start as usize + item.lower_len as usize;
+                    if hit + longest.len() <= end {
+                        if words.len() == 1 || holds_all(first_item) {
+                            found.push(first_item as u32);
+                        }
+                        from = end;
+                    } else {
+                        from = hit + 1;
+                    }
+                }
+                found
+            }
+        };
+        *narrowing = Some((query.to_string(), found.clone()));
+        found
     }
 
     /// Kept for the life of the process: drop the growth slack.
@@ -762,61 +835,49 @@ pub fn search_matching(
     if query.is_empty() {
         return Vec::new();
     }
-    // Positions in the index with their scores.
-    let rank = |(offset, chunk): (usize, &[Item])| -> Vec<(usize, i64)> {
-        chunk
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                let entry = Indexed { index, item };
-                Matcher::strict(&query, entry.name_lower())
-                    .filter(|score| *score >= min_score)
-                    // Prefer files closer to the root among similar matches.
-                    .map(|score| {
-                        (
-                            offset + i,
-                            score - entry.depth() as i64 * 3 + recency_bonus(entry.modified(), now),
-                        )
-                    })
-            })
-            .collect()
-    };
-    let entries = &index.items;
-    // Large indexes are scanned on all cores: a keystroke stays well
-    // under a frame even with a few hundred thousand names.
-    let mut results: Vec<(usize, i64)> = if entries.len() >= PARALLEL_SEARCH_MIN {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(8);
-        let chunk_size = entries.len().div_ceil(threads);
-        std::thread::scope(|scope| {
-            let rank = &rank;
-            let handles: Vec<_> = entries
-                .chunks(chunk_size)
-                .enumerate()
-                .map(|(n, chunk)| scope.spawn(move || rank((n * chunk_size, chunk))))
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
-                .collect()
+    // Only names that contain the query can match; score those.
+    let strict = StrictQuery::new(&query);
+    let mut results: Vec<(usize, i64)> = index
+        .containing(&query)
+        .into_iter()
+        .filter_map(|position| {
+            let entry = index.get(position as usize);
+            strict
+                .score(entry.name_lower())
+                .filter(|score| *score >= min_score)
+                // Prefer files closer to the root among similar matches.
+                .map(|score| {
+                    (
+                        position as usize,
+                        score - entry.depth() as i64 * 3 + recency_bonus(entry.modified(), now),
+                    )
+                })
         })
-    } else {
-        rank((0, entries))
-    };
+        .collect();
     // Usage is looked up only for the best matches by name: it can lift
     // a file among its peers, never past a clearly better name match.
-    results.sort_by_key(|item| std::cmp::Reverse(item.1));
-    if let Some(&(_, last_shown)) = results.get(limit.saturating_sub(1)) {
-        // Nothing further down can climb past the last one shown.
-        let floor = last_shown - crate::usage::MAX_BOOST;
-        results.retain(|(_, score)| *score >= floor);
+    let boosts = usage.boosts_under("file:");
+    let max_boost = if boosts.is_empty() {
+        0
+    } else {
+        crate::usage::MAX_BOOST
+    };
+    if limit > 0 && results.len() > limit {
+        // Nothing below the last one shown by name can climb past it.
+        let last_shown = results
+            .select_nth_unstable_by_key(limit - 1, |item| std::cmp::Reverse(item.1))
+            .1
+             .1;
+        results.retain(|(_, score)| *score >= last_shown - max_boost);
     }
-    for (position, score) in results.iter_mut() {
-        *score += usage.boost(&index.get(*position).usage_id());
+    if !boosts.is_empty() {
+        for (position, score) in results.iter_mut() {
+            let path = String::from_utf8_lossy(index.get(*position).path_bytes());
+            *score += boosts.get(&*path).copied().unwrap_or(0);
+        }
     }
-    results.sort_by_key(|item| std::cmp::Reverse(item.1));
+    // Equal scores keep the order of the index.
+    results.sort_unstable_by_key(|&(position, score)| (std::cmp::Reverse(score), position));
     results
         .into_iter()
         .take(limit)
@@ -1396,7 +1457,18 @@ mod bench {
             started.elapsed()
         );
         let usage = Usage::load();
-        for query in ["re", "rea", "readme", "cargo.toml", "zzzz", "png"] {
+        for query in [
+            "re",
+            "rea",
+            "readme",
+            "cargo.toml",
+            "zzzz",
+            "png",
+            "re",
+            "e",
+        ] {
+            // Each from scratch, not narrowed from the one before.
+            *index.narrowing.0.lock().unwrap() = None;
             let started = std::time::Instant::now();
             let found = search(query, &index, &usage, crate::usage::now(), 50);
             println!(

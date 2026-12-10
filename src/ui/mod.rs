@@ -94,6 +94,14 @@ const REMINDER_CHECK_SECONDS: u32 = 10;
 /// Result rows created ahead of the first search.
 const PREBUILT_ROWS: usize = 12;
 
+/// Result rows built when the results change, for `max_rows` visible ones:
+/// two more than fit. Laying out all 50 possible rows on every keystroke
+/// took most of the time between a key and its frame; the rest are built as
+/// the selection or scrolling gets near them.
+fn rows_ahead(max_rows: usize) -> usize {
+    max_rows.max(1) + 2
+}
+
 /// How long typing a new folder may wait for its listing before showing
 /// "Reading folder…" and finishing in the background.
 const DIR_LIST_WAIT: Duration = Duration::from_millis(25);
@@ -109,6 +117,8 @@ fn trace_enabled() -> bool {
 
 thread_local! {
     static LAUNCHER: RefCell<Option<Rc<Launcher>>> = const { RefCell::new(None) };
+    /// With POPPI_TRACE: when the results last started to change.
+    static TYPED_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
 struct Launcher {
@@ -568,6 +578,16 @@ impl Launcher {
             });
         });
 
+        // Scrolling to the end of the built rows builds more.
+        let this = self.clone();
+        self.scrolled.connect_edge_reached(move |_, edge| {
+            if edge == gtk::PositionType::Bottom {
+                let page = this.config.borrow().behavior.max_results;
+                let built = this.active_rows.borrow().len();
+                this.extend_rows(built + rows_ahead(page));
+            }
+        });
+
         // While the conversation is being followed, stay at its end as it grows.
         let this = self.clone();
         self.scrolled
@@ -717,13 +737,32 @@ impl Launcher {
             return;
         };
         let started = Rc::new(Cell::new(None::<std::time::Instant>));
+        let painting = Rc::new(Cell::new(None::<std::time::Instant>));
+        // GTK lays out and draws in its own handlers of `layout` and
+        // `paint`, which run before these: the update phase ends just before
+        // the layout, and our layout handler runs once it is done.
         let start = started.clone();
-        clock.connect_layout(move |_| start.set(Some(std::time::Instant::now())));
+        clock.connect_update(move |_| start.set(Some(std::time::Instant::now())));
+        let paint = painting.clone();
+        clock.connect_layout(move |_| paint.set(Some(std::time::Instant::now())));
         clock.connect_after_paint(move |_| {
             if let Some(at) = started.take() {
                 let took = at.elapsed();
-                if took > std::time::Duration::from_millis(4) {
-                    eprintln!("poppi: frame laid out and drawn in {:.2?}", took);
+                let drawn = painting.take().map(|p| p.elapsed()).unwrap_or_default();
+                // From the keystroke to its frame, for the first frame after one.
+                match TYPED_AT.with(Cell::take) {
+                    Some(typed) => eprintln!(
+                        "poppi: frame laid out in {:.2?} and drawn in {:.2?}, {:.2?} after the keystroke",
+                        took.saturating_sub(drawn),
+                        drawn,
+                        typed.elapsed()
+                    ),
+                    None if took > std::time::Duration::from_millis(4) => eprintln!(
+                        "poppi: frame laid out in {:.2?} and drawn in {:.2?}",
+                        took.saturating_sub(drawn),
+                        drawn
+                    ),
+                    None => {}
                 }
             }
         });
@@ -929,6 +968,9 @@ impl Launcher {
 
     fn refresh(self: &Rc<Self>) {
         let started = std::time::Instant::now();
+        if trace_enabled() {
+            TYPED_AT.with(|typed| typed.set(Some(started)));
+        }
         let query = self.entry.text();
         let config = self.config.borrow().clone();
         let mut needs = self.state.borrow_mut().update(&query, &config);
@@ -947,6 +989,9 @@ impl Launcher {
         }
         if needs.rates {
             self.load_rates();
+        }
+        if needs.processes {
+            crate::extras::prefetch_processes();
         }
         if needs.ai {
             // Start the CLI while the question is still being typed.
@@ -1208,6 +1253,41 @@ impl Launcher {
         }
     }
 
+    /// Build rows for the plain results up to `wanted` (at most all of
+    /// them), so the selection can move there.
+    fn extend_rows(&self, wanted: usize) {
+        let state = self.state.borrow();
+        if matches!(state.results.first(), Some(ResultItem::Transcript { .. })) || state.emoji_mode
+        {
+            return;
+        }
+        let built = self.active_rows.borrow().len();
+        let wanted = wanted.min(state.results.len());
+        if wanted <= built {
+            return;
+        }
+        let (accent, width) = {
+            let config = self.config.borrow();
+            (style::accent_hex(&config), config.theme.width)
+        };
+        let context = RowContext {
+            matcher: state.matcher(),
+            highlight: &state.highlight,
+            accent: &accent,
+            max_chars: rows::line_chars(width),
+        };
+        self.resize_active_rows(wanted);
+        for (slot, item) in self
+            .active_rows
+            .borrow()
+            .iter()
+            .zip(&state.results)
+            .skip(built)
+        {
+            slot.update(item, &context);
+        }
+    }
+
     fn resize_active_rows(&self, desired: usize) {
         let mut active = self.active_rows.borrow_mut();
         let mut pool = self.row_pool.borrow_mut();
@@ -1420,6 +1500,7 @@ impl Launcher {
                 matcher: state.matcher(),
                 highlight: &highlight,
                 accent: &accent,
+                max_chars: rows::line_chars(card_width),
             };
 
             if let Some(ResultItem::Transcript { turns }) = results.first() {
@@ -1445,7 +1526,9 @@ impl Launcher {
                 if transcript_row.parent().is_some() {
                     self.list_box.remove(&transcript_row);
                 }
-                self.resize_active_rows(results.len());
+                // Rows are built for what is visible and a page more; the
+                // rest as the selection or scrolling gets near them.
+                self.resize_active_rows(results.len().min(rows_ahead(max_rows)));
                 let mut first_rows_height = 0;
                 for (index, (slot, item)) in
                     self.active_rows.borrow().iter().zip(&results).enumerate()
@@ -1569,10 +1652,27 @@ impl Launcher {
     }
 
     /// Scroll just far enough that `widget` is fully visible.
-    fn scroll_into_view(&self, widget: &impl IsA<gtk::Widget>) {
-        let Some(bounds) = widget.compute_bounds(&self.results_container) else {
+    fn scroll_into_view(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>) {
+        let bounds = widget
+            .compute_bounds(&self.results_container)
+            .filter(|bounds| bounds.height() > 0.0);
+        let Some(bounds) = bounds else {
+            // A row built just now has no place yet: try again once it has.
+            let (this, widget) = (self.clone(), widget.clone().upcast::<gtk::Widget>());
+            glib::timeout_add_local_once(Duration::from_millis(30), move || {
+                if let Some(bounds) = widget
+                    .compute_bounds(&this.results_container)
+                    .filter(|bounds| bounds.height() > 0.0)
+                {
+                    this.scroll_to_bounds(&bounds);
+                }
+            });
             return;
         };
+        self.scroll_to_bounds(&bounds);
+    }
+
+    fn scroll_to_bounds(&self, bounds: &gtk::graphene::Rect) {
         let adjustment = self.scrolled.vadjustment();
         let top = f64::from(bounds.y());
         let bottom = top + f64::from(bounds.height());

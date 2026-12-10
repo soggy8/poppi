@@ -131,8 +131,20 @@ the same at first activation.
   parallel indexing threads do not each keep megabytes of fragments; after
   the file index and icon preload, `malloc_trim` hands freed heap back.
   Resident memory with 85,000 files indexed: about 42 MB PSS.
-- `POPPI_TRACE=1` logs per-keystroke resolve and show times, the first
-  frame, and any frame that takes over 4 ms.
+- A keystroke resolves in about 0.1 ms (median, real apps and 85,000
+  files; `state::time_typing`). File names are searched in one pass over
+  the packed lowercase names (`memchr::memmem`), and typing on only rechecks
+  the names that held the previous query (`FileIndex::containing`). The
+  strict matcher has a word-splitting-free path for ASCII, and app search
+  skips the fuzzy tiers for texts that lack the query's letters in order.
+- Only the visible rows and two more are built and laid out
+  (`ui::rows_ahead`); moving the selection or scrolling builds the rest. Row
+  texts are cut to what can fit (`rows::line_chars`) before Pango lays them
+  out: a browser's command line in `kill` cost milliseconds per row.
+- Typing "ki" reads the process list on a worker thread, ahead of `kill`.
+- `POPPI_TRACE=1` logs per-keystroke resolve and show times, how long the
+  next frame took to lay out and draw and how long after the keystroke it
+  was done, the first frame, and any other frame over 4 ms.
 - The input region is the card, so the shadow margin never eats clicks.
 
 The config file is watched with a `gio::FileMonitor`; a valid change replaces
@@ -176,7 +188,8 @@ refreshes an open launcher. Installed desktop applications are watched via
   it refreshes in the background when older than five minutes while the
   previous index keeps answering.
 - Ranking: name match tier, shallower paths, recent modification, and how
-  often the file was opened from the launcher.
+  often the file was opened from the launcher. Only names containing the
+  query are scored; the next keystroke narrows those (`Narrowing`).
 - `complete_path` lists a directory for typed paths, directories first.
 
 ### Calculator and conversion (`calculator.rs`, `units.rs`)

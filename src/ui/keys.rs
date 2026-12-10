@@ -226,7 +226,7 @@ impl Launcher {
         true
     }
 
-    fn move_selection(&self, count: usize, emoji_mode: bool, delta: i32) {
+    fn move_selection(self: &Rc<Self>, count: usize, emoji_mode: bool, delta: i32) {
         if emoji_mode {
             self.move_emoji(count, |i, last| {
                 if delta > 0 {
@@ -240,7 +240,7 @@ impl Launcher {
         }
     }
 
-    fn move_emoji(&self, count: usize, step: impl Fn(usize, usize) -> usize) {
+    fn move_emoji(self: &Rc<Self>, count: usize, step: impl Fn(usize, usize) -> usize) {
         if count == 0 {
             return;
         }
@@ -254,7 +254,7 @@ impl Launcher {
         }
     }
 
-    fn move_list(&self, count: usize, delta: i32) {
+    fn move_list(self: &Rc<Self>, count: usize, delta: i32) {
         if count == 0 {
             return;
         }
@@ -264,6 +264,9 @@ impl Launcher {
             None if delta > 0 => 0,
             None => last,
         };
+        // Keep a page of built rows past the selection.
+        let page = self.config.borrow().behavior.max_results;
+        self.extend_rows(target as usize + 1 + super::rows_ahead(page));
         if let Some(row) = self.list_box.row_at_index(target) {
             if row.is_selectable() {
                 self.list_box.select_row(Some(&row));

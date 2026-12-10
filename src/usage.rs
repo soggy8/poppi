@@ -144,6 +144,16 @@ impl Usage {
         ((self.frecency(id) * 10.0) as i64).min(MAX_BOOST)
     }
 
+    /// `boost` of every id starting with `prefix` that has one, keyed by
+    /// the rest of the id: ranking a long list then needs no id per item.
+    pub fn boosts_under(&self, prefix: &str) -> HashMap<&str, i64> {
+        self.records
+            .keys()
+            .filter_map(|id| Some((id.strip_prefix(prefix)?, self.boost(id))))
+            .filter(|(_, boost)| *boost > 0)
+            .collect()
+    }
+
     /// Remember that `id` was picked after typing `query`, and count the launch.
     pub fn record_pick(&mut self, query: &str, id: &str) {
         if self.add_pick(query, id, now()) {

@@ -63,6 +63,8 @@ pub struct RowContext<'a> {
     pub highlight: &'a str,
     /// `#rrggbb` used for that emphasis.
     pub accent: &'a str,
+    /// Most characters a one-line text is given; see `line_chars`.
+    pub max_chars: usize,
 }
 
 fn text_label(text: &str, css_class: &str) -> Label {
@@ -71,6 +73,35 @@ fn text_label(text: &str, css_class: &str) -> Label {
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     label.add_css_class(css_class);
     label
+}
+
+/// Most characters a one-line label in a row `width` pixels wide is given:
+/// more than fit even in narrow letters. Pango lays out all of a text before
+/// it ellipsizes it, and a browser's command line of a few thousand
+/// characters took milliseconds per row.
+pub fn line_chars(width: i32) -> usize {
+    (width.max(0) as usize / 5).max(80)
+}
+
+/// `text` cut to `max` characters from the end (for end ellipsizing).
+fn shorten_end(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => &text[..cut],
+        None => text,
+    }
+}
+
+/// `text` cut to `max` characters in the middle (for middle ellipsizing):
+/// both ends still show.
+fn shorten_middle(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    let count = text.chars().count();
+    if count <= max {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let half = max / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = text.chars().skip(count - half).collect();
+    std::borrow::Cow::Owned(format!("{head}…{tail}"))
 }
 
 /// Pango markup for `text` with the characters at `positions` emphasised.
@@ -286,6 +317,11 @@ impl RowSlot {
             self.title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         }
 
+        let text = if wrap {
+            text
+        } else {
+            shorten_end(text, context.max_chars)
+        };
         if highlight && !context.highlight.is_empty() {
             let positions = matching::highlight(context.matcher, context.highlight, text);
             if !positions.is_empty() {
@@ -297,10 +333,10 @@ impl RowSlot {
         self.title.set_text(text);
     }
 
-    fn apply_subtitle(&self, subtitle: Option<&str>) {
+    fn apply_subtitle(&self, subtitle: Option<&str>, max_chars: usize) {
         match subtitle.filter(|s| !s.is_empty()) {
             Some(text) => {
-                self.subtitle.set_text(text);
+                self.subtitle.set_text(&shorten_middle(text, max_chars));
                 self.subtitle.set_visible(true);
             }
             None => self.subtitle.set_visible(false),
@@ -325,7 +361,7 @@ impl RowSlot {
                 };
                 self.apply_icon(icon);
                 self.apply_title(&app.name, context, true, false, false);
-                self.apply_subtitle(app.description.as_deref());
+                self.apply_subtitle(app.description.as_deref(), context.max_chars);
             }
             ResultItem::Window { window, icon } => {
                 let icon = match icon {
@@ -334,7 +370,7 @@ impl RowSlot {
                 };
                 self.apply_icon(icon);
                 self.apply_title(&window.title, context, true, false, false);
-                self.apply_subtitle(Some(&window.app_name));
+                self.apply_subtitle(Some(&window.app_name), context.max_chars);
             }
             ResultItem::File(file) => {
                 self.apply_icon(IconSpec::File {
@@ -343,7 +379,7 @@ impl RowSlot {
                 });
                 self.apply_title(&file.name, context, true, false, false);
                 let parent = file.parent_display();
-                self.apply_subtitle(Some(&parent));
+                self.apply_subtitle(Some(&parent), context.max_chars);
             }
             ResultItem::ContentMatch(m) => {
                 self.apply_icon(IconSpec::File {
@@ -357,25 +393,26 @@ impl RowSlot {
                     m.line_number,
                     m.file.parent_display()
                 );
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::System(action) => {
                 self.apply_icon(IconSpec::Symbolic(action.icon()));
                 self.apply_title(action.name(), context, true, false, false);
-                self.apply_subtitle(Some(action.description()));
+                self.apply_subtitle(Some(action.description()), context.max_chars);
             }
             ResultItem::Extra(extra) => {
                 self.apply_icon(IconSpec::Symbolic(extra.icon()));
                 self.apply_title(&extra.title(), context, false, false, false);
-                self.apply_subtitle(Some(&extra.subtitle()));
+                self.apply_subtitle(Some(&extra.subtitle()), context.max_chars);
             }
             ResultItem::Confirm(action) => {
                 self.apply_icon(IconSpec::Symbolic("dialog-warning-symbolic"));
                 let title = format!("{} now?", action.name());
                 self.apply_title(&title, context, false, false, false);
-                self.apply_subtitle(Some(
-                    "Press Enter again to confirm, or keep typing to cancel",
-                ));
+                self.apply_subtitle(
+                    Some("Press Enter again to confirm, or keep typing to cancel"),
+                    context.max_chars,
+                );
             }
             ResultItem::Remind { at, text } => {
                 let now = crate::reminders::Now::local();
@@ -386,7 +423,7 @@ impl RowSlot {
                     crate::reminders::describe(*at, now),
                     crate::reminders::from_now(*at, now)
                 );
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::PendingReminder(reminder) => {
                 let now = crate::reminders::Now::local();
@@ -396,29 +433,33 @@ impl RowSlot {
                     "{} · Enter cancels it",
                     crate::reminders::describe(reminder.at, now)
                 );
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::Note(text) => {
                 self.apply_icon(IconSpec::Symbolic("document-edit-symbolic"));
                 self.apply_title(text, context, false, false, false);
-                self.apply_subtitle(Some("Add to your notes"));
+                self.apply_subtitle(Some("Add to your notes"), context.max_chars);
             }
             ResultItem::OpenNotes => {
                 self.apply_icon(IconSpec::Symbolic("document-edit-symbolic"));
                 self.apply_title("Open your notes", context, false, false, false);
-                self.apply_subtitle(Some("Add one with \"note buy milk\""));
+                self.apply_subtitle(Some("Add one with \"note buy milk\""), context.max_chars);
             }
             ResultItem::Setup => {
                 self.apply_icon(IconSpec::Symbolic("emblem-system-symbolic"));
                 self.apply_title("Set up Poppi", context, false, false, false);
-                self.apply_subtitle(Some("AI service and key, keyboard shortcut, voice"));
+                self.apply_subtitle(
+                    Some("AI service and key, keyboard shortcut, voice"),
+                    context.max_chars,
+                );
             }
             ResultItem::Settings => {
                 self.apply_icon(IconSpec::Symbolic("preferences-system-symbolic"));
                 self.apply_title("Poppi Launcher Settings", context, false, false, false);
-                self.apply_subtitle(Some(
-                    "Appearance, behavior, search, AI models, files and aliases",
-                ));
+                self.apply_subtitle(
+                    Some("Appearance, behavior, search, AI models, files and aliases"),
+                    context.max_chars,
+                );
             }
             ResultItem::Calc {
                 expression,
@@ -430,18 +471,18 @@ impl RowSlot {
                     None => self.apply_icon(IconSpec::Symbolic("accessories-calculator-symbolic")),
                 }
                 self.apply_title(result, context, false, false, true);
-                self.apply_subtitle(Some(expression));
+                self.apply_subtitle(Some(expression), context.max_chars);
             }
             ResultItem::Proposed(action) => {
                 let (icon, title, subtitle) = proposed_row(action);
                 self.apply_icon(IconSpec::Symbolic(icon));
                 self.apply_title(&title, context, false, false, false);
-                self.apply_subtitle(Some(subtitle));
+                self.apply_subtitle(Some(subtitle), context.max_chars);
             }
             ResultItem::Terminal(command) => {
                 self.apply_icon(IconSpec::Symbolic("utilities-terminal-symbolic"));
                 self.apply_title(command, context, false, false, false);
-                self.apply_subtitle(Some("Run in terminal"));
+                self.apply_subtitle(Some("Run in terminal"), context.max_chars);
             }
             ResultItem::Search {
                 engine: Engine::Translate,
@@ -459,13 +500,13 @@ impl RowSlot {
                 } else {
                     format!("Translate to {} with Google Translate", language)
                 };
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::Search { engine, query } => {
                 self.apply_icon(IconSpec::Symbolic("system-search-symbolic"));
                 self.apply_title(query, context, false, false, false);
                 let sub = format!("Search {}", engine.label());
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::Alias { name, target } => {
                 let icon = match target {
@@ -475,7 +516,7 @@ impl RowSlot {
                 self.apply_icon(IconSpec::Symbolic(icon));
                 self.apply_title(target.text(), context, false, false, false);
                 let sub = format!("Alias {}", name);
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::ScriptRun { script, args } => {
                 self.apply_icon(IconSpec::Symbolic(&script.icon));
@@ -486,12 +527,15 @@ impl RowSlot {
                 };
                 self.apply_title(&title, context, args.is_empty(), false, false);
                 let fallback = format!("Script {}", script.keyword);
-                self.apply_subtitle(Some(script.description.as_deref().unwrap_or(&fallback)));
+                self.apply_subtitle(
+                    Some(script.description.as_deref().unwrap_or(&fallback)),
+                    context.max_chars,
+                );
             }
             ResultItem::ScriptOutput(item) => {
                 self.apply_icon(IconSpec::Symbolic(&item.icon));
                 self.apply_title(&item.title, context, false, false, false);
-                self.apply_subtitle(item.subtitle.as_deref());
+                self.apply_subtitle(item.subtitle.as_deref(), context.max_chars);
             }
             ResultItem::ItemAction {
                 title,
@@ -501,17 +545,17 @@ impl RowSlot {
             } => {
                 self.apply_icon(IconSpec::Symbolic(icon));
                 self.apply_title(title, context, true, false, false);
-                self.apply_subtitle(Some(subtitle));
+                self.apply_subtitle(Some(subtitle), context.max_chars);
             }
             ResultItem::History(query) => {
                 self.apply_icon(IconSpec::Symbolic("document-open-recent-symbolic"));
                 self.apply_title(query, context, false, false, false);
-                self.apply_subtitle(None);
+                self.apply_subtitle(None, context.max_chars);
             }
             ResultItem::ClearHistory => {
                 self.apply_icon(IconSpec::Symbolic("edit-clear-all-symbolic"));
                 self.apply_title("Clear history", context, false, false, false);
-                self.apply_subtitle(Some("Forget all remembered queries"));
+                self.apply_subtitle(Some("Forget all remembered queries"), context.max_chars);
             }
             ResultItem::Clipboard(entry) => {
                 let lines = entry.text.lines().count();
@@ -533,7 +577,7 @@ impl RowSlot {
                 self.apply_icon(IconSpec::Symbolic(icon));
                 let preview = clipboard::preview(&entry.text);
                 self.apply_title(&preview, context, true, false, false);
-                self.apply_subtitle(Some(&detail));
+                self.apply_subtitle(Some(&detail), context.max_chars);
             }
             ResultItem::Ask {
                 question, label, ..
@@ -541,17 +585,17 @@ impl RowSlot {
                 self.apply_icon(IconSpec::Symbolic("dialog-question-symbolic"));
                 self.apply_title(question, context, false, false, false);
                 let sub = format!("Ask {}", label);
-                self.apply_subtitle(Some(&sub));
+                self.apply_subtitle(Some(&sub), context.max_chars);
             }
             ResultItem::Info(message) => {
                 self.apply_icon(IconSpec::Symbolic("dialog-information-symbolic"));
                 self.apply_title(message, context, false, true, false);
-                self.apply_subtitle(None);
+                self.apply_subtitle(None, context.max_chars);
             }
             ResultItem::Emoji(emoji) => {
                 self.apply_icon(IconSpec::Symbolic("face-smile-symbolic"));
                 self.apply_title(emoji.emoji, context, false, false, false);
-                self.apply_subtitle(Some(emoji.name));
+                self.apply_subtitle(Some(emoji.name), context.max_chars);
             }
             ResultItem::Transcript { .. } => {}
         }
@@ -1070,6 +1114,19 @@ pub fn hints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_are_cut_before_layout() {
+        let max = line_chars(800);
+        assert_eq!(shorten_end("short", max), "short");
+        assert_eq!(shorten_middle("short", max), "short");
+        let long = format!("{}{}", "a".repeat(400), "zé");
+        assert_eq!(shorten_end(&long, max).chars().count(), max);
+        let middle = shorten_middle(&long, max);
+        assert_eq!(middle.chars().count(), max + 1);
+        assert!(middle.starts_with("aaa") && middle.ends_with("azé"));
+        assert!(middle.contains('…'));
+    }
 
     #[test]
     fn only_icons_asked_for_as_symbolic_are_symbolic() {

@@ -65,6 +65,99 @@ pub fn typo_match(query: &str, text: &str) -> bool {
     })
 }
 
+/// `Matcher::strict` for any text: by words.
+fn strict_general(query: &str, text: &str) -> Option<i64> {
+    let multi_word = query.contains(char::is_whitespace);
+    // Every tier needs each query word somewhere in the text; checking
+    // that first makes rejecting the usual non-match cheap.
+    let contained = if multi_word {
+        query.split_whitespace().all(|token| text.contains(token))
+    } else {
+        text.contains(query)
+    };
+    if !contained {
+        return None;
+    }
+    let tier = if text == query {
+        1000
+    } else if text.starts_with(query) {
+        900
+    } else if words(text).any(|w| w.starts_with(query)) {
+        800
+    } else if multi_word
+        && query
+            .split_whitespace()
+            .all(|token| words(text).any(|w| w.starts_with(token)))
+    {
+        750
+    } else if text.contains(query) {
+        600
+    } else if multi_word && query.split_whitespace().all(|token| text.contains(token)) {
+        550
+    } else {
+        return None;
+    };
+    Some(tier - length_penalty(text))
+}
+
+/// `Matcher::strict` for one query over many texts, with the substring
+/// search prepared once. A one-word ASCII query against an ASCII text, the
+/// usual case, takes a path without splitting the text into words.
+pub struct StrictQuery<'q> {
+    query: &'q str,
+    /// The search for an ASCII one-word query, and whether it is all
+    /// letters and digits (so a word of the text can start with it).
+    ascii_word: Option<(memchr::memmem::Finder<'q>, bool)>,
+}
+
+impl<'q> StrictQuery<'q> {
+    pub fn new(query: &'q str) -> Self {
+        let ascii_word = (query.is_ascii() && !query.contains(char::is_whitespace)).then(|| {
+            (
+                memchr::memmem::Finder::new(query.as_bytes()),
+                query.bytes().all(|b| b.is_ascii_alphanumeric()),
+            )
+        });
+        Self { query, ascii_word }
+    }
+
+    pub fn score(&self, text: &str) -> Option<i64> {
+        if self.query.is_empty() || text.is_empty() {
+            return None;
+        }
+        match &self.ascii_word {
+            Some((finder, alphanumeric)) if text.is_ascii() => {
+                let (query, text) = (self.query.as_bytes(), text.as_bytes());
+                let first = finder.find(text)?;
+                let tier = if text == query {
+                    1000
+                } else if first == 0 {
+                    900
+                } else if *alphanumeric
+                    && finder
+                        .find_iter(text)
+                        .any(|at| !text[at - 1].is_ascii_alphanumeric())
+                {
+                    // A word of the text (a run of letters and digits)
+                    // starts with it.
+                    800
+                } else {
+                    600
+                };
+                Some(tier - (text.len().min(50) as i64))
+            }
+            _ => strict_general(self.query, text),
+        }
+    }
+}
+
+/// Whether all of `needle` occurs in `hay` in order, not necessarily
+/// together.
+fn is_subsequence(needle: &[u8], hay: &[u8]) -> bool {
+    let mut hay = hay.iter();
+    needle.iter().all(|byte| hay.any(|h| h == byte))
+}
+
 fn length_penalty(text: &str) -> i64 {
     text.chars().count().min(50) as i64
 }
@@ -79,44 +172,18 @@ impl Matcher {
     /// Exact, prefix and substring tiers only. Cheap enough for very large
     /// lists and strict enough for long texts such as descriptions.
     pub fn strict(query: &str, text: &str) -> Option<i64> {
-        if query.is_empty() || text.is_empty() {
-            return None;
-        }
-        let multi_word = query.contains(char::is_whitespace);
-        // Every tier needs each query word somewhere in the text; checking
-        // that first makes rejecting the usual non-match cheap.
-        let contained = if multi_word {
-            query.split_whitespace().all(|token| text.contains(token))
-        } else {
-            text.contains(query)
-        };
-        if !contained {
-            return None;
-        }
-        let tier = if text == query {
-            1000
-        } else if text.starts_with(query) {
-            900
-        } else if words(text).any(|w| w.starts_with(query)) {
-            800
-        } else if multi_word
-            && query
-                .split_whitespace()
-                .all(|token| words(text).any(|w| w.starts_with(token)))
-        {
-            750
-        } else if text.contains(query) {
-            600
-        } else if multi_word && query.split_whitespace().all(|token| text.contains(token)) {
-            550
-        } else {
-            return None;
-        };
-        Some(tier - length_penalty(text))
+        StrictQuery::new(query).score(text)
     }
 
     /// All tiers, including initials and compact fuzzy matches.
     pub fn score(&self, query: &str, text: &str) -> Option<i64> {
+        // Every tier of a one-word query needs its letters in order in the
+        // text; most texts fail that, and it costs far less than the tiers.
+        if !query.contains(char::is_whitespace)
+            && !is_subsequence(query.as_bytes(), text.as_bytes())
+        {
+            return None;
+        }
         let strict = Self::strict(query, text);
         if strict.is_some_and(|s| s >= 750 - 50) {
             return strict;
@@ -124,8 +191,17 @@ impl Matcher {
 
         let query_len = query.chars().count();
         if query_len >= 2 && !query.contains(char::is_whitespace) {
-            let initials: String = words(text).filter_map(|w| w.chars().next()).collect();
-            if initials.chars().count() > 1 && initials.starts_with(query) {
+            let mut initials = words(text).filter_map(|w| w.chars().next());
+            let mut wanted = query.chars();
+            let mut matched = 0;
+            let prefix = loop {
+                match (wanted.next(), initials.next()) {
+                    (None, rest) => break matched + usize::from(rest.is_some()) > 1,
+                    (Some(want), Some(initial)) if want == initial => matched += 1,
+                    _ => break false,
+                }
+            };
+            if prefix {
                 return Some(700 - length_penalty(text));
             }
         }
@@ -229,6 +305,50 @@ pub fn highlight(matcher: &Matcher, query: &str, text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Matcher::strict` before its ASCII fast path, for comparison.
+    fn strict_reference(query: &str, text: &str) -> Option<i64> {
+        if query.is_empty() || text.is_empty() || !text.contains(query) {
+            return None;
+        }
+        let tier = if text == query {
+            1000
+        } else if text.starts_with(query) {
+            900
+        } else if words(text).any(|w| w.starts_with(query)) {
+            800
+        } else {
+            600
+        };
+        Some(tier - length_penalty(text))
+    }
+
+    #[test]
+    fn ascii_fast_path_scores_like_the_general_one() {
+        let alphabet = b"ab1.-_ ";
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut word = |max: u64| -> String {
+            let len = next() % max;
+            (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize] as char)
+                .collect()
+        };
+        for _ in 0..200_000 {
+            let text = word(12);
+            let query = word(4).replace(' ', "");
+            assert_eq!(
+                Matcher::strict(&query, &text),
+                strict_reference(&query, &text),
+                "{query:?} in {text:?}"
+            );
+        }
+    }
 
     #[test]
     fn single_typos_are_forgiven_from_four_letters() {

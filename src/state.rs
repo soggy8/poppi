@@ -255,6 +255,8 @@ pub struct Needs {
     pub grep: Option<(String, Arc<files::FileIndex>)>,
     /// List a directory for path completion on a worker thread.
     pub dir: Option<PathBuf>,
+    /// "kill" is being typed: read the process list ahead of it.
+    pub processes: bool,
 }
 
 struct ActionMenuState {
@@ -1014,6 +1016,8 @@ impl LauncherState {
                 (Mode::Script, items)
             }
             Intent::Apps(query) => {
+                let typed = query.trim_start();
+                needs.processes = typed.len() >= 2 && "kill".starts_with(&typed.to_lowercase());
                 let mut items = self.app_results(&query, config);
                 let files = self.main_search_files(&query, config, &mut needs);
                 if !files.is_empty() {
@@ -1670,6 +1674,59 @@ mod tests {
         }
     }
 
+    /// How long each keystroke takes to resolve with the real apps, file
+    /// index and stores, typed one letter at a time:
+    /// `cargo test --release -- --ignored --nocapture time_typing`.
+    #[test]
+    #[ignore]
+    fn time_typing() {
+        crate::utils::limit_malloc_arenas();
+        let (config, _) = Config::load();
+        let mut s = LauncherState::new(&config);
+        s.apps = AppLauncher::load();
+        s.set_file_index(files::build_index(&config.files));
+        let queries = std::env::var("QUERIES").unwrap_or_else(|_| {
+            "firefox|discord|settings|f readme|f cargo.toml|100 eur|2+2*3|kill zen|:heart|clip|history|~/Doc|fiels".to_string()
+        });
+        let rounds = 20;
+        let mut all = Vec::new();
+        for query in queries.split('|') {
+            let chars: Vec<char> = query.chars().collect();
+            let mut times = vec![Vec::new(); chars.len()];
+            for _ in 0..rounds {
+                for (n, time) in times.iter_mut().enumerate() {
+                    let typed: String = chars[..=n].iter().collect();
+                    let started = Instant::now();
+                    s.update(&typed, &config);
+                    time.push(started.elapsed());
+                }
+            }
+            let medians: Vec<std::time::Duration> = times
+                .iter_mut()
+                .map(|t| {
+                    t.sort();
+                    t[t.len() / 2]
+                })
+                .collect();
+            let worst = medians.iter().max().copied().unwrap_or_default();
+            let total: std::time::Duration = medians.iter().sum();
+            all.extend(medians.iter().copied());
+            println!(
+                "{:16} per key {:>9.2?}  worst {:>9.2?}",
+                query,
+                total / medians.len().max(1) as u32,
+                worst
+            );
+        }
+        all.sort();
+        println!(
+            "all keys: median {:.2?}, p90 {:.2?}, max {:.2?}",
+            all[all.len() / 2],
+            all[all.len() * 9 / 10],
+            all[all.len() - 1]
+        );
+    }
+
     /// Random queries built from what the parsers react to, through the
     /// whole pipeline: `FUZZ=200000 cargo test --release -- --ignored
     /// --nocapture fuzz_queries`. Prints the input before each, so a
@@ -2031,6 +2088,17 @@ mod tests {
         config.calculator.currency = false;
         s.update("100 usd in eur", &config);
         assert_eq!(s.mode, Mode::Apps);
+    }
+
+    #[test]
+    fn typing_kill_reads_processes_ahead() {
+        let mut s = state();
+        let config = Config::default();
+        assert!(!s.update("k", &config).processes);
+        assert!(s.update("ki", &config).processes);
+        assert!(s.update("Kill", &config).processes);
+        assert!(!s.update("kilo", &config).processes);
+        assert!(!s.update("kill zen", &config).processes);
     }
 
     #[test]

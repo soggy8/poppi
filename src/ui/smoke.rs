@@ -106,7 +106,22 @@ fn perform(launcher: &Rc<Launcher>, step: &str) {
                 launcher.activate_index(index, true);
             }
         }
-        text => launcher.entry.set_text(text),
+        text => {
+            // Typing on adds letters at the end, as a keystroke does (one
+            // change); anything else replaces the text.
+            let current = launcher.entry.text();
+            match text
+                .strip_prefix(current.as_str())
+                .filter(|_| !current.is_empty())
+            {
+                Some(added) => {
+                    let mut end = -1;
+                    launcher.entry.insert_text(added, &mut end);
+                    launcher.entry.set_position(-1);
+                }
+                None => launcher.entry.set_text(text),
+            }
+        }
     }
 }
 
