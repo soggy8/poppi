@@ -38,6 +38,17 @@ pub fn clear_icon_cache() {
     ICON_TEXTURES.with(|cache| cache.borrow_mut().clear());
 }
 
+/// Whether a themed icon asks for a symbolic image. GIO adds "-symbolic"
+/// variants of every name to the list, so only the first one tells.
+fn is_symbolic_icon(icon: &gio::Icon) -> bool {
+    icon.downcast_ref::<gio::ThemedIcon>().is_some_and(|themed| {
+        themed
+            .names()
+            .first()
+            .is_some_and(|name| name.ends_with("-symbolic"))
+    })
+}
+
 fn cached_icon(icon: &gio::Icon, scale: i32) -> Option<gdk::Texture> {
     let key = icon_key(icon, scale)?;
     ICON_TEXTURES.with(|cache| cache.borrow().get(&key).cloned())
@@ -211,13 +222,9 @@ impl RowSlot {
     fn apply_icon(&self, spec: IconSpec<'_>) {
         // Settings pages and some apps have symbolic icons: draw them like
         // Poppi's own symbols rather than stretched to app-icon size.
-        let symbolic_gicon = |icon: &gio::Icon| {
-            icon.downcast_ref::<gio::ThemedIcon>()
-                .is_some_and(|themed| themed.names().iter().any(|n| n.ends_with("-symbolic")))
-        };
         let is_symbol = match &spec {
             IconSpec::Symbolic(_) => true,
-            IconSpec::GIcon(icon) => symbolic_gicon(icon),
+            IconSpec::GIcon(icon) => is_symbolic_icon(icon),
             _ => false,
         };
         if is_symbol {
@@ -1062,6 +1069,17 @@ pub fn hints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_icons_asked_for_as_symbolic_are_symbolic() {
+        let firefox: gio::Icon = gio::ThemedIcon::new("firefox").upcast();
+        let wifi: gio::Icon = gio::ThemedIcon::new("network-wireless-symbolic").upcast();
+        let with_fallbacks: gio::Icon =
+            gio::ThemedIcon::with_default_fallbacks("org.gnome.Nautilus").upcast();
+        assert!(!is_symbolic_icon(&firefox));
+        assert!(is_symbolic_icon(&wifi));
+        assert!(!is_symbolic_icon(&with_fallbacks));
+    }
 
     #[test]
     fn highlight_markup_wraps_runs_and_escapes() {
