@@ -126,7 +126,12 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// How deep the recursion is: parentheses, signs and powers nest.
+    depth: usize,
 }
+
+/// Deeper nesting is refused rather than risk running out of stack.
+const MAX_DEPTH: usize = 200;
 
 impl Parser {
     fn peek(&self) -> Option<&Token> {
@@ -203,6 +208,16 @@ impl Parser {
     }
 
     fn unary_with_percent(&mut self) -> Result<(f64, bool), String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("Too deeply nested".to_string());
+        }
+        self.depth += 1;
+        let result = self.unary_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn unary_inner(&mut self) -> Result<(f64, bool), String> {
         match self.peek() {
             Some(Token::Op('-')) => {
                 self.pos += 1;
@@ -353,7 +368,11 @@ impl Calculator {
         if open > closed {
             tokens.extend(std::iter::repeat_n(Token::RParen, open - closed));
         }
-        let mut parser = Parser { tokens, pos: 0 };
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+        };
         let value = parser.expr()?;
         if parser.pos < parser.tokens.len() {
             return Err("Unexpected trailing input".to_string());
@@ -459,6 +478,14 @@ mod tests {
         assert!(Calculator::evaluate("2.5!").is_err());
         assert!(Calculator::evaluate("gtk4-demo").is_err());
         assert!(Calculator::evaluate("2 3").is_err());
+        let nested = "(".repeat(5000) + "1" + &")".repeat(5000);
+        assert!(Calculator::evaluate(&nested).is_err());
+        assert!(Calculator::evaluate(&"-".repeat(5000)).is_err());
+        assert!(Calculator::evaluate(&("2^".repeat(5000) + "1")).is_err());
+        assert_eq!(
+            Calculator::evaluate(&("(".repeat(50) + "1" + &")".repeat(50))),
+            Ok(1.0)
+        );
         assert!(Calculator::evaluate("").is_err());
     }
 

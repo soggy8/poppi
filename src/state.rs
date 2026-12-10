@@ -1349,6 +1349,51 @@ mod tests {
         )
     }
 
+    /// Every prefix of many odd inputs goes through the whole pipeline
+    /// without panicking (a panic ends the resident process).
+    #[test]
+    fn odd_input_never_panics() {
+        let mut s = state();
+        let config = Config::default();
+        let seeds = [
+            "2+", "((((", "))))", "2^999999", "9999999999999999999999!", "170!", "171!",
+            "-0", "1/0", "0/0", "sqrt(-1)", "ln 0", "log(-5)", "1e999", "1e-999", "2e",
+            ".", "..", "...", "5 . 5", "1,000.5 + 2", "10%%", "% 5", "50% of",
+            "5 km in", "in miles", "5 in in in", "100 f to c to k", "20 usd to", "€", "10 € in $",
+            "0x", "0xg", "0b2", "0o9", "#", "#ff", "#ggg", "rgb(", "rgb(300,300,300)", "hsl(1,2,3",
+            "12:00", "25:61 utc in cet", "now in", "time in mars", "99:99 pm in tokyo",
+            "remind", "remind me", "remind me in", "remind 0m x", "remind 99999999h x",
+            "remind me at 25pm to x", "remind me to", "note", "note  ", "sw", "sw ⌘",
+            "clip", "cb ", "f", "f ", "g ", "~", "~/", "/", "//", "/proc/self/", "~nobody/",
+            ">", "$", "!", "term", "ssh", "ssh -oProxyCommand=x", "ssh 'a", "kill", "kill 0",
+            "kill 99999999999", "kill -9", "md5", "md5 ", "sha256 ü", "tr", "tr  to german",
+            "tr x to", "wiki", "caffeine 0m", "caffeine 99999h", "awake 1.5.5h", "keep", "keep a",
+            "pause", "next", ":", "::", "emoji", "history", "history clear", "?", "??", "a?",
+            "ask", "ai ", "haiku", "haiku ?", "poppi settings", "yt", "gpt ", "ddg",
+            "ŞŞŞ", "ǅ", "İ", "ß", "ﬃ", "🦀", "👨‍👩‍👧‍👦", "e\u{301}", "\u{200b}", "\u{feff}x",
+            "\t", "a\tb", "\n", "\0", "\u{10ffff}", "ab\u{0}cd", "日本語 in english",
+            "1765324800", "4102444800", "0000000000", "-1765324800",
+            "time", "date", "unix", "unix time",
+        ];
+        let long = "x".repeat(5000);
+        let long_math = "1+".repeat(2000) + "1";
+        let nested = "(".repeat(3000) + "1" + &")".repeat(3000);
+        // Long ones (pasted) as a whole; the others as typed.
+        for input in [long, long_math, nested] {
+            s.update(&input, &config);
+        }
+        for input in seeds {
+            let mut typed = String::new();
+            for c in input.chars() {
+                typed.push(c);
+                s.update(&typed, &config);
+            }
+            // And with leading/trailing spaces and upper case.
+            s.update(&format!("  {}  ", input), &config);
+            s.update(&input.to_uppercase(), &config);
+        }
+    }
+
     #[test]
     fn typed_paths_list_the_folder_once_then_filter_the_cache() {
         let dir = std::env::temp_dir().join(format!("poppi-state-path-{}", std::process::id()));
