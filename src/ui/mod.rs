@@ -662,6 +662,10 @@ impl Launcher {
                     direction,
                     gtk::IconLookupFlags::empty(),
                 );
+                // Symbolic icons take the text colour when drawn in place.
+                if paintable.is_symbolic() {
+                    continue;
+                }
                 let snapshot = gtk::Snapshot::new();
                 paintable.snapshot(&snapshot, f64::from(pixels), f64::from(pixels));
                 if let Some(node) = snapshot.to_node() {

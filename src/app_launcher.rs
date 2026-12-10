@@ -17,8 +17,26 @@ pub struct App {
     name_lower: String,
     description_lower: Option<String>,
     keywords_lower: Vec<String>,
+    /// A GNOME Settings page rather than an app.
+    settings_panel: bool,
     /// Lowercase names a window of this app may report as its class.
     window_classes: Vec<String>,
+}
+
+/// A page of GNOME Settings (Bluetooth, Wi-Fi, Sound…). Their entries are
+/// hidden from app grids, but GNOME's own search lists them, and so do we.
+fn is_settings_panel(info: &gio::AppInfo) -> bool {
+    let Some(id) = info.id() else {
+        return false;
+    };
+    let on_gnome = std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|desktops| desktops.split(':').any(|d| d.eq_ignore_ascii_case("gnome")));
+    on_gnome
+        && id.starts_with("gnome-")
+        && id.ends_with("-panel.desktop")
+        && info
+            .downcast_ref::<gio::DesktopAppInfo>()
+            .is_some_and(|desktop| !desktop.boolean("Hidden"))
 }
 
 pub struct AppLauncher {
@@ -70,6 +88,25 @@ pub fn match_score(
         .filter(|score| *score > 0)
 }
 
+/// Settings pages carry long keyword lists ("hotspot", "screen reader"),
+/// so only their names and the start of a keyword count, and an app with
+/// a comparable match comes first.
+fn panel_score(matcher: &Matcher, query: &str, name: &str, keywords: &[String]) -> Option<i64> {
+    let name_score = matcher.score(query, name);
+    let keyword_score = keywords
+        .iter()
+        .filter_map(|k| Matcher::strict(query, k))
+        // A keyword or one of its words starts with the query (the tiers
+        // are 900 and 800, less up to 50 for length); not a substring.
+        .filter(|score| *score >= 750)
+        .max()
+        .map(|s| s - 150);
+    name_score
+        .max(keyword_score)
+        .map(|score| score - 100)
+        .filter(|score| *score > 0)
+}
+
 /// `org.gnome.Nautilus.desktop` -> [`org.gnome.nautilus`, `nautilus`].
 fn classes_from_id(id: &str) -> Vec<String> {
     let stem = id.strip_suffix(".desktop").unwrap_or(id).to_lowercase();
@@ -98,17 +135,24 @@ impl AppLauncher {
         let mut actions: Vec<App> = Vec::new();
         let mut apps: Vec<App> = gio::AppInfo::all()
             .into_iter()
-            .filter(|info| info.should_show())
+            .filter(|info| info.should_show() || is_settings_panel(info))
             .map(|info| {
                 let name = info.name().to_string();
                 let id = info
                     .id()
                     .map(|id| id.to_string())
                     .unwrap_or_else(|| name.clone());
-                let description = info
+                let mut description = info
                     .description()
                     .map(|d| d.to_string())
                     .filter(|d| !d.is_empty());
+                if is_settings_panel(&info) {
+                    // "Bluetooth" alone could be anything.
+                    description = Some(match description {
+                        Some(text) => format!("Settings · {}", text),
+                        None => "Settings".to_string(),
+                    });
+                }
 
                 let mut keywords_lower = Vec::new();
                 let mut window_classes = classes_from_id(&id);
@@ -127,6 +171,7 @@ impl AppLauncher {
                             continue;
                         }
                         actions.push(App {
+                            settings_panel: false,
                             id: format!("{}::{}", id, action),
                             name_lower: label.to_lowercase(),
                             description_lower: None,
@@ -143,6 +188,7 @@ impl AppLauncher {
                 }
 
                 App {
+                    settings_panel: is_settings_panel(&info),
                     name_lower: name.to_lowercase(),
                     description_lower: description.as_ref().map(|d| d.to_lowercase()),
                     keywords_lower,
@@ -185,20 +231,25 @@ impl AppLauncher {
                 } else {
                     &app.keywords_lower
                 };
-                match_score(
-                    &self.matcher,
-                    &query,
-                    &app.name_lower,
-                    app.description_lower.as_deref(),
-                    keywords,
-                )
-                // An action never outranks a comparable match on an app.
-                .map(|score| score - if app.action.is_some() { 120 } else { 0 })
-                .filter(|score| *score > 0)
-                .map(|score| {
-                    let learned = picks.get(&app.id).copied().unwrap_or(0);
-                    (app, score + usage.boost(&app.id) + learned)
-                })
+                let score = if app.settings_panel {
+                    panel_score(&self.matcher, &query, &app.name_lower, keywords)
+                } else {
+                    match_score(
+                        &self.matcher,
+                        &query,
+                        &app.name_lower,
+                        app.description_lower.as_deref(),
+                        keywords,
+                    )
+                };
+                score
+                    // An action never outranks a comparable match on an app.
+                    .map(|score| score - if app.action.is_some() { 120 } else { 0 })
+                    .filter(|score| *score > 0)
+                    .map(|score| {
+                        let learned = picks.get(&app.id).copied().unwrap_or(0);
+                        (app, score + usage.boost(&app.id) + learned)
+                    })
             })
             .collect();
 
@@ -275,6 +326,42 @@ impl AppLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_pages_rank_below_apps_and_ignore_buried_keywords() {
+        let matcher = Matcher::new();
+        let keywords = |list: &[&str]| list.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let wifi = keywords(&["network", "wireless", "hotspot"]);
+        assert!(panel_score(&matcher, "wifi", "wi-fi", &wifi).is_some());
+        assert!(panel_score(&matcher, "wire", "wi-fi", &wifi).is_some());
+        // "spot" is buried inside "hotspot".
+        assert_eq!(panel_score(&matcher, "spot", "wi-fi", &wifi), None);
+        let app = match_score(&matcher, "blue", "bluetooth manager", None, &[]).unwrap();
+        let panel = panel_score(&matcher, "blue", "bluetooth", &[]).unwrap();
+        assert!(app > panel);
+    }
+
+    /// Prints the top results for common queries against the apps
+    /// installed here: `cargo test -- --ignored --nocapture real_apps`.
+    #[test]
+    #[ignore]
+    fn real_apps_ranking() {
+        let apps = AppLauncher::load();
+        let usage = Usage::load_from(None);
+        for query in [
+            "fire", "zen", "code", "term", "kitty", "files", "set", "sett", "calc", "tex", "disc",
+            "spot", "steam", "obs", "gimp", "vlc", "mus", "ter", "nau", "sys", "mon", "screen",
+            "clock", "weather", "cam", "pass", "key", "blue", "wifi", "net", "sound", "display",
+            "mouse", "power", "printer", "dark",
+        ] {
+            let found: Vec<String> = apps
+                .search(query, &usage, 4)
+                .into_iter()
+                .map(|app| app.name.clone())
+                .collect();
+            println!("{:8} -> {}", query, found.join(" | "));
+        }
+    }
 
     fn score(query: &str, name: &str, description: Option<&str>, keywords: &[&str]) -> Option<i64> {
         let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();

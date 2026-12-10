@@ -209,7 +209,17 @@ impl RowSlot {
     }
 
     fn apply_icon(&self, spec: IconSpec<'_>) {
-        let is_symbol = matches!(spec, IconSpec::Symbolic(_));
+        // Settings pages and some apps have symbolic icons: draw them like
+        // Poppi's own symbols rather than stretched to app-icon size.
+        let symbolic_gicon = |icon: &gio::Icon| {
+            icon.downcast_ref::<gio::ThemedIcon>()
+                .is_some_and(|themed| themed.names().iter().any(|n| n.ends_with("-symbolic")))
+        };
+        let is_symbol = match &spec {
+            IconSpec::Symbolic(_) => true,
+            IconSpec::GIcon(icon) => symbolic_gicon(icon),
+            _ => false,
+        };
         if is_symbol {
             let margin = (ICON_SIZE - SYMBOL_SIZE) / 2;
             self.icon.add_css_class("row-symbol");

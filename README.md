@@ -143,6 +143,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
    - Poppi learns what you pick for what you type: if `te` + Enter is how you open kitty, kitty comes first for `te` and `t` from then on.
    - Installed apps are monitored via GIO so newly installed or removed desktop entries appear automatically.
    - Apps always win over commands with the same name.
+   - On GNOME, Settings pages are found too: `bluetooth`, `wifi`, `sound`, `displays`, `dark` (Appearance). They come after apps with a similar name.
    - If nothing matches, web searches are offered.
 
 2. **Files**: `f report`, `file annual report`
