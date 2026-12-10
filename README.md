@@ -384,7 +384,7 @@ On its first start Poppi also learns from Albert's history (`~/.local/share/albe
 
 Differences you may notice:
 
-- Ending an app: type its name, Ctrl+K, **Quit**, or `kill name`.
+- Ending an app: type its name, Ctrl+K, **Quit**, or `kill name`. `kill zen` lists the browser's main process first, not one of its tabs, so one Enter ends it.
 - Albert keeps the last search when reopened; Poppi opens empty unless "Open with the last search" is on (Settings → Behavior, `keep_last_query`).
 - An amount alone (`100 eur`) converts into your currency, as qalculate did.
 - Albert's web search keywords: Poppi has `google`, `ddg`, `yt`, `gpt`, `wiki`, `tr`; add others (`gh`, `maps`…) as aliases, e.g. `gh = "https://github.com/search?q={}"` under `[aliases]`.

@@ -1441,6 +1441,7 @@ mod tests {
                     ResultItem::Search { engine, .. } => format!("search {:?}", engine),
                     ResultItem::App(app) => format!("app {}", app.name),
                     ResultItem::Ask { .. } => "ask".to_string(),
+                    ResultItem::Extra(extra) => format!("{} [{}]", extra.title(), extra.subtitle()),
                     other => format!("{:?}", std::mem::discriminant(other)),
                 })
                 .collect();

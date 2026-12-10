@@ -18,7 +18,9 @@ pub enum Extra {
     Ssh(SshHost),
     /// Connect to a host typed after `ssh` that is not in the lists.
     SshTyped(String),
-    Kill(Process),
+    /// A process to end, and how many of the other matching processes
+    /// run under it (a browser's tabs, an Electron app's helpers).
+    Kill(Process, usize),
     /// Keep the computer awake (`minutes`: for how long, `None` until
     /// turned off), or allow sleep again when it is on.
     Caffeine {
@@ -32,7 +34,7 @@ impl Extra {
         match self {
             Extra::Media { command, player } => command.icon(player.playing),
             Extra::Ssh(_) | Extra::SshTyped(_) => "network-server-symbolic",
-            Extra::Kill(_) => "process-stop-symbolic",
+            Extra::Kill(..) => "process-stop-symbolic",
             Extra::Caffeine { on: true, .. } => "weather-clear-night-symbolic",
             Extra::Caffeine { on: false, .. } => "display-brightness-symbolic",
         }
@@ -43,7 +45,7 @@ impl Extra {
             Extra::Media { command, player } => command.label(player.playing).to_string(),
             Extra::Ssh(host) => host.name.clone(),
             Extra::SshTyped(target) => format!("ssh {}", target),
-            Extra::Kill(process) => process.name.clone(),
+            Extra::Kill(process, _) => process.name.clone(),
             Extra::Caffeine { on: true, .. } => "Allow Sleep Again".to_string(),
             Extra::Caffeine {
                 on: false,
@@ -61,7 +63,7 @@ impl Extra {
                 HostSource::KnownHosts => "SSH · a host you connected to before".to_string(),
             },
             Extra::SshTyped(_) => "Connect in a terminal".to_string(),
-            Extra::Kill(process) => {
+            Extra::Kill(process, 0) => {
                 let command = if process.command.is_empty() {
                     process.name.as_str()
                 } else {
@@ -69,6 +71,13 @@ impl Extra {
                 };
                 format!("PID {} · {}", process.pid, command)
             }
+            Extra::Kill(process, 1) => {
+                format!("PID {} · main process, 1 more runs under it", process.pid)
+            }
+            Extra::Kill(process, under) => format!(
+                "PID {} · main process, {} more run under it",
+                process.pid, under
+            ),
             Extra::Caffeine { on: true, .. } => caffeine::status(),
             Extra::Caffeine { on: false, .. } => {
                 "Caffeine: the screen stays on and the computer does not sleep".to_string()
@@ -81,7 +90,7 @@ impl Extra {
         match self {
             Extra::Media { command, player } => command.label(player.playing),
             Extra::Ssh(_) | Extra::SshTyped(_) => "Connect",
-            Extra::Kill(_) => "End process",
+            Extra::Kill(..) => "End process",
             Extra::Caffeine { on: true, .. } => "Turn off",
             Extra::Caffeine { on: false, .. } => "Turn on",
         }
@@ -92,7 +101,7 @@ impl Extra {
             Extra::Media { command, player } => command.send(&player.bus_name),
             Extra::Ssh(host) => connect(&host.target()),
             Extra::SshTyped(target) => connect(target),
-            Extra::Kill(process) => process.terminate(),
+            Extra::Kill(process, _) => process.terminate(),
             Extra::Caffeine { on: true, .. } => {
                 caffeine::release();
                 Ok(())
@@ -917,13 +926,46 @@ pub fn kill_results(filter: &str, limit: usize) -> Vec<Extra> {
                 .map(|score| (score, process))
         })
         .collect();
-    // Best match first; among equals, the newest process (highest PID).
-    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.pid.cmp(&a.1.pid)));
+    let under = processes_under(&found.iter().map(|(_, p)| p).collect::<Vec<_>>());
+    // The main process of an app first (`kill zen` should end the browser,
+    // not one of its tabs), then the best match; among equals, the newest.
+    found.sort_by(|a, b| {
+        let main = |p: &Process| under.get(&p.pid).copied().unwrap_or(0) > 0;
+        main(&b.1)
+            .cmp(&main(&a.1))
+            .then(b.0.cmp(&a.0))
+            .then(b.1.pid.cmp(&a.1.pid))
+    });
     found
         .into_iter()
         .take(limit)
-        .map(|(_, process)| Extra::Kill(process))
+        .map(|(_, process)| {
+            let count = under.get(&process.pid).copied().unwrap_or(0);
+            Extra::Kill(process, count)
+        })
         .collect()
+}
+
+/// For each of `processes` that is not under another one of them, how
+/// many of the others run under it (children, grandchildren…).
+fn processes_under(processes: &[&Process]) -> std::collections::HashMap<u32, usize> {
+    let parent: std::collections::HashMap<u32, u32> =
+        processes.iter().map(|p| (p.pid, p.parent)).collect();
+    let mut under = std::collections::HashMap::new();
+    for process in processes {
+        let mut top = process.pid;
+        // Bounded: a pid cycle is impossible, but a list is cheap to guard.
+        for _ in 0..processes.len() {
+            match parent.get(&top) {
+                Some(&up) if parent.contains_key(&up) => top = up,
+                _ => break,
+            }
+        }
+        if top != process.pid {
+            *under.entry(top).or_insert(0) += 1;
+        }
+    }
+    under
 }
 
 #[cfg(test)]
@@ -954,7 +996,13 @@ mod tests {
         // The 15-byte comm of a longer name.
         let editor = matching_roots(running.clone(), &names(&["gnome-text-editor-x"]));
         assert_eq!(editor.len(), 1);
-        assert!(matching_roots(running, &names(&["firefox"])).is_empty());
+        assert!(matching_roots(running.clone(), &names(&["firefox"])).is_empty());
+
+        // `kill zen`: the browser itself first, with its count.
+        let zen: Vec<&Process> = running.iter().filter(|p| p.pid < 20).collect();
+        let under = processes_under(&zen);
+        assert_eq!(under.get(&10), Some(&2));
+        assert_eq!(under.get(&11), None);
     }
 
     #[test]
@@ -1096,7 +1144,7 @@ mod tests {
         let found = kill_results("cargo", 50);
         assert!(found
             .iter()
-            .all(|item| matches!(item, Extra::Kill(p) if p.pid != me)));
+            .all(|item| matches!(item, Extra::Kill(p, _) if p.pid != me)));
         assert!(kill_results("", 10).is_empty());
         assert_eq!(
             uid_of("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"),
