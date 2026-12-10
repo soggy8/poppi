@@ -1164,17 +1164,12 @@ impl LauncherState {
         let Some(index) = &self.file_index else {
             return Vec::new();
         };
-        files::search_matching(
-            query,
-            index,
-            &self.usage,
-            usage::now(),
-            MAIN_SEARCH_FILES,
-            800,
-        )
-        .into_iter()
-        .map(|entry| ResultItem::File(entry.clone()))
-        .collect()
+        files::search_matching(query, index, &self.usage, usage::now(), 40, 800)
+            .into_iter()
+            .filter(|entry| entry.suits_main_search(query, &self.usage))
+            .take(MAIN_SEARCH_FILES)
+            .map(|entry| ResultItem::File(entry.clone()))
+            .collect()
     }
 
     /// Start building the file index ahead of the first search.

@@ -735,7 +735,8 @@ impl Launcher {
         self.state.borrow_mut().reset_session();
         self.history_position.set(None);
         *self.footer_notice.borrow_mut() = None;
-        if self.entry.text().is_empty() {
+        let keep = self.config.borrow().behavior.keep_last_query;
+        if self.entry.text().is_empty() || keep {
             self.refresh();
         } else {
             // Emits `changed`, which refreshes.
@@ -752,6 +753,10 @@ impl Launcher {
         let presenting = std::time::Instant::now();
         self.window.present();
         self.entry.grab_focus();
+        if keep {
+            // Typing replaces the old search.
+            self.entry.select_region(0, -1);
+        }
         self.fade_in();
         if trace_enabled() {
             self.trace_paints();

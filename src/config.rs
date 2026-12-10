@@ -58,6 +58,9 @@ pub struct BehaviorConfig {
     pub max_results: usize,
     /// How many past queries to remember. 0 disables history.
     pub history_size: usize,
+    /// Show the last search again, selected, when the launcher opens
+    /// (typing replaces it; Enter repeats it). Off: it opens empty.
+    pub keep_last_query: bool,
     /// Terminal for commands and "Open Terminal Here", e.g. "kitty".
     /// Empty: $TERMINAL, then the desktop's default.
     pub terminal: String,
@@ -202,6 +205,7 @@ impl Default for BehaviorConfig {
             stay_resident: true,
             max_results: 5,
             history_size: 50,
+            keep_last_query: false,
             terminal: String::new(),
         }
     }

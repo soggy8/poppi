@@ -64,6 +64,14 @@ impl FileEntry {
         Self::new(path, name, is_dir, depth, modified)
     }
 
+    /// Whether this is something the user would look for among apps: opened
+    /// before, or near the top of a root with a name that starts with what
+    /// was typed (not a folder deep inside an SDK that happens to match).
+    pub fn suits_main_search(&self, query: &str, usage: &Usage) -> bool {
+        usage.frecency(&self.usage_id()) > 0.0
+            || (self.depth <= 3 && self.name_lower.starts_with(&query.trim().to_lowercase()))
+    }
+
     /// Key under which opening this file is counted.
     pub fn usage_id(&self) -> String {
         format!("file:{}", self.path.display())
@@ -885,6 +893,21 @@ pub fn search_contents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_near_or_opened_files_join_the_app_search() {
+        let entry = |path: &str, depth| {
+            let name = path.rsplit('/').next().unwrap().to_string();
+            FileEntry::new(PathBuf::from(path), name, true, depth, 0)
+        };
+        let usage = Usage::default();
+        let project = entry("/home/me/projects/rust/poppi_launcher", 3);
+        let sdk = entry("/home/me/google-cloud-sdk/lib/surface/firebase", 4);
+        assert!(project.suits_main_search("poppi", &usage));
+        assert!(!sdk.suits_main_search("fire", &usage));
+        // A word inside the name is not enough.
+        assert!(!project.suits_main_search("launcher", &usage));
+    }
     use std::fs;
 
     struct TempTree(PathBuf);

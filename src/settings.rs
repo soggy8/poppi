@@ -284,6 +284,11 @@ impl SettingsWindow {
             "Keep running in the background for instant startup",
             current.behavior.stay_resident,
         );
+        let keep_query = check(
+            &main_box,
+            "Open with the last search, selected (as Albert does)",
+            current.behavior.keep_last_query,
+        );
         let terminal = Entry::new();
         terminal.set_text(&current.behavior.terminal);
         terminal.set_placeholder_text(Some("Automatic"));
@@ -522,6 +527,7 @@ impl SettingsWindow {
                 config.behavior.history_size = history_size.value_as_int().max(0) as usize;
                 config.behavior.close_on_focus_loss = focus_loss.is_active();
                 config.behavior.stay_resident = resident.is_active();
+                config.behavior.keep_last_query = keep_query.is_active();
                 config.behavior.terminal = terminal.text().trim().to_string();
                 config.search.default_engine = Engine::ALL
                     .get(default_engine.selected() as usize)
