@@ -56,6 +56,13 @@ const LAUNCHERS: [&str; 14] = [
 ];
 
 impl App {
+    /// A text-mode app that needs a terminal (Terminal=true).
+    fn runs_in_terminal(&self) -> bool {
+        self.info
+            .downcast_ref::<gio::DesktopAppInfo>()
+            .is_some_and(|desktop| desktop.boolean("Terminal"))
+    }
+
     /// Lowercase names this app's processes run under: its program and the
     /// names its windows report. Empty for an app's extra actions and for
     /// Settings pages.
@@ -388,10 +395,30 @@ impl AppLauncher {
             desktop.launch_action(action, context);
             return Ok(());
         }
+        // GIO opens Terminal=true apps (btop, htop, nvim) in a terminal of
+        // its own choosing; use the one chosen in Poppi's settings.
+        if crate::terminal::is_configured() && app.runs_in_terminal() {
+            if let Some(command) = app.info.commandline() {
+                let command = strip_field_codes(&command.to_string_lossy());
+                if !command.is_empty() {
+                    return crate::terminal::Terminal::run_in_terminal(&command);
+                }
+            }
+        }
         app.info
             .launch(&[], context)
             .map_err(|e| format!("Could not launch {}: {}", app.name, e))
     }
+}
+
+/// An Exec line without its field codes (`%U`, `%f`…), as run with no
+/// files: `nvim %F` is `nvim`.
+fn strip_field_codes(exec: &str) -> String {
+    exec.split_whitespace()
+        .filter(|word| !(word.len() == 2 && word.starts_with('%') && *word != "%%"))
+        .map(|word| word.replace("%%", "%"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -412,8 +439,13 @@ mod tests {
         assert!(app > panel);
     }
 
-    /// Prints the top results for common queries against the apps
-    /// installed here: `cargo test -- --ignored --nocapture real_apps`.
+    #[test]
+    fn field_codes_are_dropped_from_exec_lines() {
+        assert_eq!(strip_field_codes("nvim %F"), "nvim");
+        assert_eq!(strip_field_codes("btop"), "btop");
+        assert_eq!(strip_field_codes("app --x=%% %U --y"), "app --x=% --y");
+    }
+
     /// What "Quit" would end for each running app (nothing is ended):
     /// `cargo test -- --ignored --nocapture running_apps`.
     #[test]
@@ -442,6 +474,8 @@ mod tests {
         }
     }
 
+    /// Prints the top results for common queries against the apps
+    /// installed here: `cargo test -- --ignored --nocapture real_apps`.
     #[test]
     #[ignore]
     fn real_apps_ranking() {

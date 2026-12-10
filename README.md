@@ -289,7 +289,7 @@ keep_last_query = false       # open with the last search, selected (as Albert d
 stay_resident = true          # keep running in the background for instant startup
 max_results = 5               # rows visible at once; longer lists scroll
 history_size = 50             # remembered queries, 0 = off
-terminal = ""                 # e.g. "kitty"; empty: $TERMINAL, then the desktop default
+terminal = ""                 # e.g. "kitty", also for terminal apps (btop, htop); empty: $TERMINAL, then the desktop default
 
 [search]
 default_engine = "google"     # google, duckduckgo, youtube, chatgpt or wikipedia

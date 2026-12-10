@@ -13,6 +13,11 @@ pub fn set_configured(terminal: &str) {
     CONFIGURED.with(|slot| *slot.borrow_mut() = terminal.trim().to_string());
 }
 
+/// Whether the user chose a terminal in the config.
+pub fn is_configured() -> bool {
+    CONFIGURED.with(|slot| !slot.borrow().is_empty())
+}
+
 impl Terminal {
     /// True when the first word of the query is an executable on `$PATH`.
     /// This is a plain file lookup; nothing is executed.
