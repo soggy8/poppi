@@ -82,6 +82,41 @@ pub fn shell_quote(s: &str) -> String {
 
 /// Spawn a process we never talk to again, reaping it in the background so a
 /// long-running launcher does not collect zombies.
+/// Add the usual per-user program folders (~/.local/bin, ~/.cargo/bin…) to
+/// PATH when they exist and are missing. Started at login or from a
+/// shortcut, Poppi gets the session's PATH, which often lacks them, and
+/// then would not find the `claude` CLI or commands installed there.
+/// Call before GTK starts, while there is only one thread.
+pub fn complete_path() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    let mut changed = false;
+    for extra in [
+        ".local/bin",
+        "bin",
+        ".cargo/bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".deno/bin",
+        "go/bin",
+        ".volta/bin",
+    ] {
+        let dir = home.join(extra);
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            std::env::set_var("PATH", joined);
+        }
+    }
+}
+
 /// Whether Poppi chose GTK's renderer itself (see `use_software_renderer`).
 static OWN_RENDERER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

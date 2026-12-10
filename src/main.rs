@@ -176,6 +176,7 @@ fn main() -> glib::ExitCode {
     // GPU ones, starts about 100 ms sooner and keeps ~40 MB less resident
     // all day. GSK_RENDERER still chooses another.
     utils::use_software_renderer();
+    utils::complete_path();
     let command = match std::env::args().nth(1).as_deref() {
         Some("--version" | "-V") => {
             println!("poppi_launcher {}", env!("CARGO_PKG_VERSION"));

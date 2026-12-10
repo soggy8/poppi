@@ -274,17 +274,33 @@ pub fn bind(accel: &str, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What the shortcut should run: the plain name when this binary is the
-/// one on `$PATH`, its full path otherwise (e.g. run from a build folder).
+/// What the shortcut and autostart should run: the plain name when this
+/// binary is installed system-wide, its full path otherwise. GNOME runs
+/// both with the session's PATH, which usually lacks ~/.local/bin, so a
+/// bare name installed there would not start.
 pub fn launch_command() -> String {
-    let exe = std::env::current_exe().ok();
-    let on_path = crate::utils::find_in_path("poppi_launcher");
-    match (exe, on_path) {
-        (Some(exe), Some(found)) if found.canonicalize().ok() == exe.canonicalize().ok() => {
-            "poppi_launcher".to_string()
+    let Some(exe) = std::env::current_exe().ok() else {
+        return "poppi_launcher".to_string();
+    };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    command_for(&exe)
+}
+
+fn command_for(exe: &std::path::Path) -> String {
+    const SYSTEM_DIRS: [&str; 4] = ["/usr/bin", "/usr/local/bin", "/bin", "/app/bin"];
+    let system_wide = exe
+        .parent()
+        .is_some_and(|dir| SYSTEM_DIRS.iter().any(|d| dir == std::path::Path::new(d)));
+    if system_wide && exe.file_name().is_some_and(|n| n == "poppi_launcher") {
+        "poppi_launcher".to_string()
+    } else {
+        let path = exe.to_string_lossy();
+        // The shortcut command is split like a shell would; keep spaces.
+        if path.contains(char::is_whitespace) {
+            crate::utils::shell_quote(&path)
+        } else {
+            path.into_owned()
         }
-        (Some(exe), _) => exe.to_string_lossy().into_owned(),
-        _ => "poppi_launcher".to_string(),
     }
 }
 
@@ -360,6 +376,20 @@ org.gnome.shell.keybindings toggle-overview ['<Super>s']";
             vec!["switch input source"]
         );
         assert!(built_in_uses(listing, "<Control>space").is_empty());
+    }
+
+    #[test]
+    fn commands_use_full_paths_outside_system_dirs() {
+        use std::path::Path;
+        assert_eq!(command_for(Path::new("/usr/bin/poppi_launcher")), "poppi_launcher");
+        assert_eq!(
+            command_for(Path::new("/home/me/.local/bin/poppi_launcher")),
+            "/home/me/.local/bin/poppi_launcher"
+        );
+        assert_eq!(
+            command_for(Path::new("/home/me/my apps/poppi_launcher")),
+            "'/home/me/my apps/poppi_launcher'"
+        );
     }
 
     #[test]
