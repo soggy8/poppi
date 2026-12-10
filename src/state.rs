@@ -1669,6 +1669,178 @@ mod tests {
         }
     }
 
+    /// Random queries built from what the parsers react to, through the
+    /// whole pipeline: `FUZZ=200000 cargo test --release -- --ignored
+    /// --nocapture fuzz_queries`. Prints the input before each, so a
+    /// panic shows which one.
+    #[test]
+    #[ignore]
+    fn fuzz_queries() {
+        const TOKENS: &[&str] = &[
+            "1",
+            "0",
+            "-",
+            "+",
+            "*",
+            "/",
+            "^",
+            "%",
+            "!",
+            "(",
+            ")",
+            ".",
+            ",",
+            "=",
+            "?",
+            ">",
+            "<",
+            "~",
+            "~/",
+            "/",
+            "\\",
+            "\"",
+            "'",
+            "#",
+            "$",
+            "€",
+            "£",
+            "¥",
+            " ",
+            " ",
+            " ",
+            " ",
+            "e",
+            "pi",
+            "sqrt",
+            "sin",
+            "log",
+            "x",
+            "in",
+            "to",
+            "as",
+            "->",
+            "km",
+            "m",
+            "mi",
+            "kg",
+            "lb",
+            "c",
+            "f",
+            "k",
+            "eur",
+            "usd",
+            "mkd",
+            "denars",
+            "btc",
+            "gb",
+            "mb",
+            "kb",
+            "h",
+            "min",
+            "s",
+            "ms",
+            "kill",
+            "ssh",
+            "caffeine",
+            "remind",
+            "me",
+            "at",
+            "tomorrow",
+            "pm",
+            "am",
+            "now",
+            "time",
+            "date",
+            "unix",
+            "week",
+            "monday",
+            "next",
+            "hash",
+            "md5",
+            "sha256",
+            "base64",
+            "uuid",
+            "tr",
+            "wiki",
+            "g",
+            "yt",
+            "ddg",
+            "ask",
+            "what",
+            "is",
+            "how",
+            "which",
+            "explain",
+            "this",
+            "play",
+            "pause",
+            "next",
+            "clip",
+            "files",
+            "f",
+            "fi",
+            "Firefox",
+            "日本",
+            "é",
+            "\u{301}",
+            "🙂",
+            "\u{200d}",
+            "\t",
+            "999999999999999999999",
+            "0x1f",
+            "0b101",
+            "1e308",
+            "1e-400",
+            "NaN",
+            "inf",
+            "..",
+            "[[",
+            "]]",
+            ":",
+            ";",
+            "&",
+            "|",
+            "@",
+            "http://",
+            "www.",
+            ".com",
+            "ls",
+            "sudo",
+            "rm",
+            "cd",
+            "python3",
+            "-c",
+        ];
+        let runs: usize = std::env::var("FUZZ")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(20_000);
+        let mut seed: u64 = std::env::var("FUZZ_SEED")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut s = state();
+        let config = Config::default();
+        for _ in 0..runs {
+            let len = 1 + (next() % 7) as usize;
+            let mut query = String::new();
+            for _ in 0..len {
+                query.push_str(TOKENS[(next() % TOKENS.len() as u64) as usize]);
+                if next() % 3 == 0 {
+                    query.push(' ');
+                }
+            }
+            eprintln!("{:?}", query);
+            s.update(&query, &config);
+        }
+    }
+
     #[test]
     fn typed_paths_list_the_folder_once_then_filter_the_cache() {
         let dir = std::env::temp_dir().join(format!("poppi-state-path-{}", std::process::id()));
