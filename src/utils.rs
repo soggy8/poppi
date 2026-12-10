@@ -179,6 +179,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn our_renderer_choice_is_not_passed_on() {
+        OWN_RENDERER.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut command = Command::new("env");
+        command.env("GSK_RENDERER", "cairo").env("KEEP_ME", "1");
+        let output = clean_child_env(&mut command).output().unwrap();
+        let env = String::from_utf8_lossy(&output.stdout);
+        assert!(!env.contains("GSK_RENDERER"));
+        assert!(env.contains("KEEP_ME=1"));
+    }
+
+    #[test]
     fn capitalize_handles_ascii_and_unicode() {
         assert_eq!(capitalize("kitty"), "Kitty");
         assert_eq!(capitalize("über"), "Über");
