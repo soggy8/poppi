@@ -770,6 +770,8 @@ impl Process {
             .arg(self.pid.to_string())
             .status()
             .map_err(|e| format!("Could not run kill: {}", e))?;
+        // The next `kill` search reads the list again, without this one.
+        RECENT_PROCESSES.with(|last| last.borrow_mut().take());
         if status.success() {
             Ok(())
         } else {
@@ -842,6 +844,30 @@ fn uid_of(status: &str) -> Option<u32> {
 }
 
 /// The current user's processes, without this one.
+thread_local! {
+    static RECENT_PROCESSES: std::cell::RefCell<Option<(std::time::Instant, Vec<Process>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `own_processes`, read again only when the last reading is two seconds
+/// old: typing `kill zen` reads /proc (10 ms with 600 processes) once,
+/// not for every letter.
+fn recent_processes() -> Vec<Process> {
+    RECENT_PROCESSES.with(|last| {
+        let mut last = last.borrow_mut();
+        match &*last {
+            Some((when, processes)) if when.elapsed() < std::time::Duration::from_secs(2) => {
+                processes.clone()
+            }
+            _ => {
+                let processes = own_processes();
+                *last = Some((std::time::Instant::now(), processes.clone()));
+                processes
+            }
+        }
+    })
+}
+
 fn own_processes() -> Vec<Process> {
     let Some(uid) = own_uid() else {
         return Vec::new();
@@ -906,7 +932,7 @@ pub fn kill_results(filter: &str, limit: usize) -> Vec<Extra> {
         return Vec::new();
     }
     let by_pid = filter.parse::<u32>().ok();
-    let mut found: Vec<(i64, Process)> = own_processes()
+    let mut found: Vec<(i64, Process)> = recent_processes()
         .into_iter()
         .filter_map(|process| {
             if by_pid == Some(process.pid) {
