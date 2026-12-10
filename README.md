@@ -31,6 +31,7 @@ Spotlight's speed, Albert's power-user features and a voice assistant in one bar
 - **⏰ Reminders and notes**: `remind me in 10 minutes to check the oven`, `remind at 15:30 call Ana`, `note buy milk`
 - **🔢 Calculator and conversions**: `2+2`, `sqrt(16)`, `5 km in miles`, `20 usd in eur`, `3pm est in cet`, `#4a9eff`
 - **😀 Emoji, 📋 clipboard history, ⏻ system actions, 💻 terminal commands, 🌐 web search, 🔗 aliases, 🕘 history and 🧩 script extensions**
+- **🧰 Small tools**: media controls (`pause`, `next`), SSH hosts (`ssh pi`), `kill firefox`, `caffeine 1h`, `tr hello to german`, `wiki …`, `time`, `date`, `sha256 …`
 - **🎨 Themes**: dark, light or follow the system, with your own colors; changes apply live
 - **⚡ Instant**: stays resident, so the shortcut opens it immediately
 
@@ -366,6 +367,14 @@ Colors accept anything GTK CSS understands (`#rrggbb`, `rgba(...)`, names).
 **Aliases.** The first word you type is looked up in `[aliases]`. A value starting with `http://` or `https://` is opened in the browser with the rest of your input URL-encoded in place of `{}`, which makes it a custom search engine. Anything else is run as a shell command, with your input inserted (each word quoted) at `{}` or appended. An alias may reuse a built-in keyword such as `yt` to replace it.
 
 **What is stored where.** Query history, launch counts, recent emojis and pending reminders are in `~/.local/state/poppi_launcher/`; exchange rates are cached in `~/.cache/poppi_launcher/`. Set `history_size = 0` to turn history off. Clipboard history is never stored.
+
+### Switching from Albert
+
+`poppi_launcher --setup` sets the shortcut. If Albert has the keys (say Ctrl+Space), the setup offers to take them over (Albert's entry stays in GNOME Settings, without keys) and to stop Albert starting at login. Most Albert plugins have a counterpart: applications, files and paths, calculator and units, currencies, clipboard (with Clipboard Indicator's history), web search, SSH, MPRIS, caffeine, hash, date and time, kill, Wikipedia and translation.
+
+### When something is slow or wrong
+
+Run it in the foreground with timings: `poppi_launcher --quit; POPPI_TRACE=1 poppi_launcher --daemon`, then open it. Each keystroke logs how long resolving and drawing took, and the start logs how long loading apps and the first frame took.
 
 ## 📋 Requirements
 
