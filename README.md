@@ -172,7 +172,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
 8. **System**: `lock`, `suspend` (or `sleep`), `log out`, `restart` (or `reboot`), `power off` (or `shutdown`). On GNOME, the ones that end your session show GNOME's own confirmation dialog; elsewhere the launcher asks for a second Enter.
 
 9. **Terminal Commands**: `> ls -la`, `$ git status`, `! htop`, `term cargo build`, `cmd df -h`
-   - Opens your terminal (`$TERMINAL`, then the system default) and keeps it open after the command finishes.
+   - Opens your terminal (the one chosen in settings, else `$TERMINAL`, else the system default) and keeps it open after the command finishes. Apps that run in a terminal (btop, htop) use it too.
    - Without a prefix, a command found on `$PATH` is listed after any matching apps.
 
 10. **Web Search**: `yt rust tutorial`, `gpt explain lifetimes`, `google rust gtk4`, `ddg privacy`, `wiki skopje`, `tr good morning to german` (Google Translate; English unless you name a language)
