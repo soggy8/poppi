@@ -398,6 +398,7 @@ impl Launcher {
         launcher.update_wake_listener();
         launcher.watch_reminders();
         launcher.preload_icons();
+        launcher.import_albert_history();
         // The drawn icons depend on the icon theme and the display scale.
         let weak = Rc::downgrade(&launcher);
         gtk::IconTheme::for_display(&WidgetExt::display(&launcher.window)).connect_changed(
@@ -1082,6 +1083,33 @@ impl Launcher {
     }
 
     /// Walk the configured directories on a worker thread.
+    /// On the very first start, learn what was launched with Albert and
+    /// for what was typed, so ranking already fits the user's habits.
+    fn import_albert_history(self: &Rc<Self>) {
+        if !self.state.borrow().usage.is_new() {
+            return;
+        }
+        let Some(db) = crate::albert::history_path() else {
+            return;
+        };
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let read = gio::spawn_blocking(move || crate::albert::read_launches(&db)).await;
+            match read {
+                Ok(Ok(launches)) => {
+                    let mut state = this.state.borrow_mut();
+                    // Something may have been launched meanwhile.
+                    if state.usage.is_new() {
+                        let taken = state.usage.import(&launches);
+                        eprintln!("poppi: learned {} launches from Albert's history", taken);
+                    }
+                }
+                Ok(Err(error)) => eprintln!("poppi: could not read Albert's history: {}", error),
+                Err(_) => {}
+            }
+        });
+    }
+
     fn load_file_index(self: &Rc<Self>, config: &Config) {
         self.ensure_file_monitors(&config.files);
         let this = self.clone();

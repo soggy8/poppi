@@ -40,6 +40,16 @@ const MAX_PICK_QUERIES: usize = 2000;
 /// text match (a keyword over a name), not enough to surface junk.
 const MAX_PICK_BOOST: f64 = 300.0;
 
+/// One launch recorded by another launcher.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastLaunch {
+    /// Unix time; 0 when unknown.
+    pub when: u64,
+    pub query: String,
+    /// Desktop file id, e.g. `org.gnome.Nautilus.desktop`.
+    pub id: String,
+}
+
 fn normalize_query(query: &str) -> String {
     query
         .split_whitespace()
@@ -136,32 +146,74 @@ impl Usage {
 
     /// Remember that `id` was picked after typing `query`, and count the launch.
     pub fn record_pick(&mut self, query: &str, id: &str) {
-        let query = normalize_query(query);
-        if !query.is_empty() && query.chars().count() <= 64 {
-            let now = now();
-            let record = self
-                .picks
-                .entry(query)
-                .or_default()
-                .entry(id.to_string())
-                .or_insert(Record { count: 0, last: 0 });
-            record.count += 1;
-            record.last = now;
-            if self.picks.len() > MAX_PICK_QUERIES {
-                let newest =
-                    |ids: &HashMap<String, Record>| ids.values().map(|r| r.last).max().unwrap_or(0);
-                if let Some(oldest) = self
-                    .picks
-                    .iter()
-                    .min_by_key(|(_, ids)| newest(ids))
-                    .map(|(q, _)| q.clone())
-                {
-                    self.picks.remove(&oldest);
-                }
-            }
+        if self.add_pick(query, id, now()) {
+            self.trim_picks();
             self.save_picks();
         }
         self.record(id);
+    }
+
+    fn add_pick(&mut self, query: &str, id: &str, when: u64) -> bool {
+        let query = normalize_query(query);
+        if query.is_empty() || query.chars().count() > 64 {
+            return false;
+        }
+        let record = self
+            .picks
+            .entry(query)
+            .or_default()
+            .entry(id.to_string())
+            .or_insert(Record { count: 0, last: 0 });
+        record.count += 1;
+        record.last = record.last.max(when);
+        true
+    }
+
+    fn trim_picks(&mut self) {
+        let newest =
+            |ids: &HashMap<String, Record>| ids.values().map(|r| r.last).max().unwrap_or(0);
+        while self.picks.len() > MAX_PICK_QUERIES {
+            let Some(oldest) = self
+                .picks
+                .iter()
+                .min_by_key(|(_, ids)| newest(ids))
+                .map(|(q, _)| q.clone())
+            else {
+                break;
+            };
+            self.picks.remove(&oldest);
+        }
+    }
+
+    /// Nothing has been launched with Poppi yet: no counts, no picks, and
+    /// no files for them.
+    pub fn is_new(&self) -> bool {
+        self.records.is_empty()
+            && self.picks.is_empty()
+            && !self.path.as_ref().is_some_and(|p| p.exists())
+            && !self.picks_path.as_ref().is_some_and(|p| p.exists())
+    }
+
+    /// Count launches made with another launcher as if made here, with
+    /// their original times, and save. Returns how many were taken.
+    pub fn import(&mut self, launches: &[PastLaunch]) -> usize {
+        for launch in launches {
+            let record = self
+                .records
+                .entry(launch.id.clone())
+                .or_insert(Record { count: 0, last: 0 });
+            record.count += 1;
+            record.last = record.last.max(launch.when);
+            self.add_pick(&launch.query, &launch.id, launch.when);
+        }
+        if !launches.is_empty() {
+            self.trim_picks();
+            self.save_picks();
+            if let Err(e) = self.save() {
+                eprintln!("Could not save usage data: {}", e);
+            }
+        }
+        launches.len()
     }
 
     /// Score bonus per id for what has been picked after typing `query` or
@@ -238,6 +290,31 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_launches_count_as_picks_with_their_times() {
+        let mut usage = Usage::default();
+        assert!(usage.is_new());
+        let launch = |when, query: &str, id: &str| PastLaunch {
+            when,
+            query: query.to_string(),
+            id: id.to_string(),
+        };
+        let recent = now() - 60;
+        let taken = usage.import(&[
+            launch(recent, "f", "files.desktop"),
+            launch(recent, "F ", "files.desktop"),
+            launch(recent, "f", "firefox.desktop"),
+            launch(0, "", "old.desktop"),
+        ]);
+        assert_eq!(taken, 4);
+        assert!(!usage.is_new());
+        assert_eq!(usage.count("files.desktop"), 2);
+        assert_eq!(usage.count("old.desktop"), 1);
+        let boosts = usage.pick_boosts("f");
+        assert!(boosts["files.desktop"] > boosts["firefox.desktop"]);
+        assert!(!boosts.contains_key("old.desktop"));
+    }
 
     #[test]
     fn boost_grows_with_use_and_is_capped() {

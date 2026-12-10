@@ -1,5 +1,6 @@
 mod actions;
 mod ai;
+mod albert;
 mod alias;
 mod app_launcher;
 mod calculator;

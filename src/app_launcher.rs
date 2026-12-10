@@ -347,12 +347,23 @@ mod tests {
     #[ignore]
     fn real_apps_ranking() {
         let apps = AppLauncher::load();
-        let usage = Usage::load_from(None);
+        let mut usage = Usage::load_from(None);
+        // POPPI_RANK_ALBERT=1: rank as after importing Albert's history
+        // (kept in memory only).
+        if std::env::var_os("POPPI_RANK_ALBERT").is_some() {
+            if let Some(db) = crate::albert::history_path() {
+                let launches = crate::albert::read_launches(&db).unwrap_or_default();
+                println!("imported {} launches", usage.import(&launches));
+            }
+        }
         for query in [
             "fire", "zen", "code", "term", "kitty", "files", "set", "sett", "calc", "tex", "disc",
             "spot", "steam", "obs", "gimp", "vlc", "mus", "ter", "nau", "sys", "mon", "screen",
             "clock", "weather", "cam", "pass", "key", "blue", "wifi", "net", "sound", "display",
-            "mouse", "power", "printer", "dark",
+            "mouse", "power", "printer", "dark", "f", "fi", "fil", "fiels", "filesd", "c", "cu",
+            "curs", "v", "vi", "vs", "d", "di", "b", "ba", "s", "so", "w", "win", "e", "ex", "a",
+            "ar", "p", "pu", "k", "ki", "kde", "g", "gi", "db", "lib", "off", "ink", "free",
+            "came", "ch", "str",
         ] {
             let found: Vec<String> = apps
                 .search(query, &usage, 4)

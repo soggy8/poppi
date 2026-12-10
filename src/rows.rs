@@ -41,12 +41,13 @@ pub fn clear_icon_cache() {
 /// Whether a themed icon asks for a symbolic image. GIO adds "-symbolic"
 /// variants of every name to the list, so only the first one tells.
 fn is_symbolic_icon(icon: &gio::Icon) -> bool {
-    icon.downcast_ref::<gio::ThemedIcon>().is_some_and(|themed| {
-        themed
-            .names()
-            .first()
-            .is_some_and(|name| name.ends_with("-symbolic"))
-    })
+    icon.downcast_ref::<gio::ThemedIcon>()
+        .is_some_and(|themed| {
+            themed
+                .names()
+                .first()
+                .is_some_and(|name| name.ends_with("-symbolic"))
+        })
 }
 
 fn cached_icon(icon: &gio::Icon, scale: i32) -> Option<gdk::Texture> {
