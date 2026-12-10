@@ -180,6 +180,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
    - `play`, `pause`, `next`, `prev`: control the music or video that is playing (any MPRIS player: Spotify, browsers, mpv…). The row shows the track.
    - `ssh`, `ssh pi`: hosts from `~/.ssh/config` and `known_hosts`; Enter connects in your terminal. Any `user@host` can be typed too.
    - `kill firefox`, `kill 1234`: your own processes by name or PID; Enter ends the one highlighted (SIGTERM).
+   - Or type the app's name and press Ctrl+K: a running app has **Quit**, which ends it (its first process; the rest go with it).
    - `caffeine`, `caffeine 30m`, `awake 2h`: keep the screen on and the computer from sleeping, until you turn it off (type `caffeine` again) or for that long. It lasts while Poppi runs in the background.
 
    The calculator also answers `time`, `date`, `unix`, a Unix timestamp (`1765324800`), and `md5 …`, `sha1 …`, `sha256 …`, `sha512 …` hashes of the text after them; Enter copies.

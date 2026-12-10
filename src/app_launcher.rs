@@ -23,6 +23,50 @@ pub struct App {
     window_classes: Vec<String>,
 }
 
+/// Programs that start apps rather than being one: their name says nothing
+/// about which app a process belongs to.
+const LAUNCHERS: [&str; 14] = [
+    "flatpak",
+    "env",
+    "sh",
+    "bash",
+    "python",
+    "python3",
+    "java",
+    "gjs",
+    "node",
+    "electron",
+    "wine",
+    "snap",
+    "gtk-launch",
+    "exo-open",
+];
+
+impl App {
+    /// Lowercase names this app's processes run under: its program and the
+    /// names its windows report. Empty for an app's extra actions and for
+    /// Settings pages.
+    pub fn process_names(&self) -> Vec<String> {
+        if self.action.is_some() || self.settings_panel {
+            return Vec::new();
+        }
+        let mut names = self.window_classes.clone();
+        // Not `executable()`: GIO returns no program for some entries, and
+        // that binding then panics.
+        let program = self.info.commandline().and_then(|line| {
+            let line = line.to_string_lossy().into_owned();
+            let first = line.split_whitespace().next()?.trim_matches(['"', '\'']);
+            first.rsplit('/').next().map(str::to_lowercase)
+        });
+        if let Some(program) = program.filter(|p| !p.is_empty()) {
+            if !LAUNCHERS.contains(&program.as_str()) && !names.contains(&program) {
+                names.push(program);
+            }
+        }
+        names
+    }
+}
+
 /// A page of GNOME Settings (Bluetooth, Wi-Fi, Sound…). Their entries are
 /// hidden from app grids, but GNOME's own search lists them, and so do we.
 fn is_settings_panel(info: &gio::AppInfo) -> bool {
@@ -343,6 +387,34 @@ mod tests {
 
     /// Prints the top results for common queries against the apps
     /// installed here: `cargo test -- --ignored --nocapture real_apps`.
+    /// What "Quit" would end for each running app (nothing is ended):
+    /// `cargo test -- --ignored --nocapture running_apps`.
+    #[test]
+    #[ignore]
+    fn running_apps() {
+        for app in AppLauncher::load().apps {
+            let running = crate::extras::app_processes(&app.process_names());
+            if !running.is_empty() {
+                let list: Vec<String> = running
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} {}",
+                            p.pid,
+                            p.command.chars().take(60).collect::<String>()
+                        )
+                    })
+                    .collect();
+                println!(
+                    "{} {:?}\n    {}",
+                    app.name,
+                    app.process_names(),
+                    list.join("\n    ")
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn real_apps_ranking() {

@@ -41,6 +41,7 @@ compositor=\$!
 sleep 2
 WAYLAND_DISPLAY=poppi-soak DISPLAY= GTK_A11Y=none HOME="$home" \
 XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
+XDG_DATA_HOME="$work/data" \
 POPPI_UI_SCRIPT='$steps' POPPI_UI_STEP_MS=$step_ms \
     "$bin" >"$work/ui.log" 2>&1 &
 app=\$!

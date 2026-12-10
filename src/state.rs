@@ -90,11 +90,16 @@ pub fn chat_history(turns: &[Turn]) -> Vec<ai::Message> {
 #[derive(Clone, Debug)]
 pub enum SecondaryAction {
     LaunchApp(App),
-    OpenFile { file: FileEntry, reveal: bool },
+    OpenFile {
+        file: FileEntry,
+        reveal: bool,
+    },
     OpenTerminalInDir(PathBuf),
     FocusWindow(OpenWindow),
     CloseWindow(OpenWindow),
     CopyText(String),
+    /// End a running app's processes.
+    Quit(Vec<crate::extras::Process>),
     ToggleClipboardPin(String),
     RemoveClipboardEntry(String),
 }
@@ -539,6 +544,16 @@ impl LauncherState {
                     "media-playback-start-symbolic",
                     SecondaryAction::LaunchApp(app.clone()),
                 )];
+                let running = crate::extras::app_processes(&app.process_names());
+                if !running.is_empty() {
+                    let pids: Vec<String> = running.iter().map(|p| p.pid.to_string()).collect();
+                    list.push(act(
+                        &format!("Quit {}", app.name),
+                        format!("End process {}", pids.join(", ")),
+                        "process-stop-symbolic",
+                        SecondaryAction::Quit(running),
+                    ));
+                }
                 for extra in self.apps.actions_for(app) {
                     let extra_name = extra.name.clone();
                     list.push(act(

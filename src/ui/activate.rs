@@ -209,6 +209,10 @@ impl Launcher {
                         let _ = self.state.borrow_mut().close_action_menu();
                         self.copy_text(&text)
                     }
+                    SecondaryAction::Quit(processes) => {
+                        let _ = self.state.borrow_mut().close_action_menu();
+                        crate::extras::terminate_all(&processes)
+                    }
                 }
             }
             ResultItem::Terminal(command) => Terminal::execute_command(&command),

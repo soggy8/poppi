@@ -744,6 +744,7 @@ pub struct Process {
     pub pid: u32,
     pub name: String,
     pub command: String,
+    parent: u32,
 }
 
 impl Process {
@@ -759,6 +760,56 @@ impl Process {
         } else {
             Err(format!("Could not end {} ({})", self.name, self.pid))
         }
+    }
+}
+
+/// The running processes of an app, given the lowercase names it runs
+/// under (its executable, window class): only the first of each tree, as
+/// ending that ends the rest, as quitting the app would.
+pub fn app_processes(names: &[String]) -> Vec<Process> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    matching_roots(own_processes(), names)
+}
+
+fn matching_roots(processes: Vec<Process>, names: &[String]) -> Vec<Process> {
+    // /proc/PID/comm holds at most 15 bytes of the name.
+    let matches = |process: &Process| {
+        let comm = process.name.to_lowercase();
+        let program = process
+            .command
+            .split(' ')
+            .next()
+            .and_then(|first| first.rsplit('/').next())
+            .unwrap_or("")
+            .to_lowercase();
+        names.iter().any(|name| {
+            *name == program
+                || *name == comm
+                || (comm.len() == 15 && name.len() > 15 && name.starts_with(&comm))
+        })
+    };
+    let matched: Vec<Process> = processes.into_iter().filter(|p| matches(p)).collect();
+    let pids: std::collections::HashSet<u32> = matched.iter().map(|p| p.pid).collect();
+    matched
+        .into_iter()
+        .filter(|p| !pids.contains(&p.parent))
+        .collect()
+}
+
+/// End every process given (SIGTERM).
+pub fn terminate_all(processes: &[Process]) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for process in processes {
+        if process.terminate().is_err() {
+            failed.push(process.pid.to_string());
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Could not end process {}", failed.join(", ")))
     }
 }
 
@@ -818,7 +869,17 @@ fn own_processes() -> Vec<Process> {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        processes.push(Process { pid, name, command });
+        let parent = status
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0);
+        processes.push(Process {
+            pid,
+            name,
+            command,
+            parent,
+        });
     }
     processes
 }
@@ -862,6 +923,33 @@ pub fn kill_results(filter: &str, limit: usize) -> Vec<Extra> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_is_found_by_program_or_name_and_only_its_first_process() {
+        let process = |pid, parent, name: &str, command: &str| Process {
+            pid,
+            name: name.to_string(),
+            command: command.to_string(),
+            parent,
+        };
+        let running = vec![
+            process(10, 1, "zen", "/app/zen/zen --name zen"),
+            process(11, 10, "zen", "/app/zen/zen -contentproc"),
+            process(12, 11, "Isolated Web Co", "/app/zen/zen -contentproc tab"),
+            process(20, 1, "bash", "bash"),
+            process(30, 1, "Discord", "/app/discord/Discord"),
+            process(40, 1, "gnome-text-edit", "gnome-text-editor"),
+        ];
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let zen = matching_roots(running.clone(), &names(&["app.zen_browser.zen", "zen"]));
+        assert_eq!(zen.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![10]);
+        let discord = matching_roots(running.clone(), &names(&["discord"]));
+        assert_eq!(discord.len(), 1);
+        // The 15-byte comm of a longer name.
+        let editor = matching_roots(running.clone(), &names(&["gnome-text-editor-x"]));
+        assert_eq!(editor.len(), 1);
+        assert!(matching_roots(running, &names(&["firefox"])).is_empty());
+    }
 
     #[test]
     fn media_commands_are_found_by_their_words() {

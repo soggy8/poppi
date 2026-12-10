@@ -173,6 +173,7 @@ compositor=\$!
 sleep 2
 WAYLAND_DISPLAY=poppi-ui-test DISPLAY= GTK_A11Y=none \
 XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
+XDG_DATA_HOME="$work/data" \
 POPPI_UI_RECORDER="head -c 64000 /dev/zero; exec sleep 30" \
 POPPI_UI_SCRIPT='$script' POPPI_UI_SHOTS='$shots' POPPI_UI_STEP_MS=$step_ms \
     timeout 120 "$bin" >"$log" 2>&1
