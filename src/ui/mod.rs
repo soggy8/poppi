@@ -851,6 +851,13 @@ impl Launcher {
             return;
         }
         eprintln!("poppi: {} was updated; restarting into it", exe.display());
+        if crate::utils::in_own_service() {
+            // systemd starts the new one (Restart=on-failure); a process
+            // of our own would run outside the unit.
+            crate::utils::RESTART_BY_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.app.quit();
+            return;
+        }
         // The new one starts once this one has left the session bus.
         let mut command = std::process::Command::new("sh");
         command

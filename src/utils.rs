@@ -39,6 +39,22 @@ pub fn replaced_executable() -> Option<PathBuf> {
     is_executable(&path).then_some(path)
 }
 
+/// Set when quitting so that the systemd service restarts Poppi.
+pub static RESTART_BY_SERVICE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process runs as Poppi's systemd user service
+/// (poppi-launcher.service), rather than from autostart or a shortcut.
+pub fn in_own_service() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|cgroup| is_own_service_cgroup(&cgroup))
+}
+
+fn is_own_service_cgroup(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .any(|line| line.trim_end().ends_with("/poppi-launcher.service"))
+}
+
 /// Look `cmd` up in the given directories without involving a shell.
 pub fn find_in_dirs<I, P>(cmd: &str, dirs: I) -> Option<PathBuf>
 where
@@ -262,6 +278,20 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_own_unit_counts_as_the_service() {
+        let base = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
+        assert!(is_own_service_cgroup(&format!(
+            "{base}poppi-launcher.service\n"
+        )));
+        assert!(!is_own_service_cgroup(&format!(
+            "{base}app-gnome-com.poppi.launcher-4359.scope\n"
+        )));
+        assert!(!is_own_service_cgroup(&format!(
+            "{base}app-gnome-albert-1.scope\n"
+        )));
+    }
 
     #[test]
     fn our_renderer_choice_is_not_passed_on() {

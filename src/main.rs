@@ -300,5 +300,11 @@ fn main() -> glib::ExitCode {
     }
 
     // Arguments were handled above; GApplication gets none.
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if utils::RESTART_BY_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
+        // EX_TEMPFAIL: a failure to systemd, which then starts the
+        // updated binary.
+        return glib::ExitCode::from(75);
+    }
+    code
 }
