@@ -10,6 +10,9 @@ ExecStart=@BINDIR@/poppi_launcher --daemon
 ExecStop=@BINDIR@/poppi_launcher --quit
 Restart=on-failure
 RestartSec=2
+# Apps and terminals started from the launcher are its children; stopping or
+# restarting the service must not close them.
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target
