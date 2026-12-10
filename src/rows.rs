@@ -17,7 +17,31 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-const ICON_SIZE: i32 = 32;
+pub const ICON_SIZE: i32 = 32;
+
+thread_local! {
+    /// App icons drawn ahead of time at the size rows show them, keyed by
+    /// `icon_key`. Much smaller than GTK's copies of the source images.
+    static ICON_TEXTURES: RefCell<std::collections::HashMap<String, gdk::Texture>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn icon_key(icon: &gio::Icon, scale: i32) -> Option<String> {
+    IconExt::to_string(icon).map(|name| format!("{}@{}", name, scale))
+}
+
+pub fn cache_icon(key: String, texture: gdk::Texture) {
+    ICON_TEXTURES.with(|cache| cache.borrow_mut().insert(key, texture));
+}
+
+pub fn clear_icon_cache() {
+    ICON_TEXTURES.with(|cache| cache.borrow_mut().clear());
+}
+
+fn cached_icon(icon: &gio::Icon, scale: i32) -> Option<gdk::Texture> {
+    let key = icon_key(icon, scale)?;
+    ICON_TEXTURES.with(|cache| cache.borrow().get(&key).cloned())
+}
 const SYMBOL_SIZE: i32 = 18;
 
 /// What rows need to know besides their item.
@@ -200,7 +224,10 @@ impl RowSlot {
         }
 
         match spec {
-            IconSpec::GIcon(gicon) => self.icon.set_from_gicon(gicon),
+            IconSpec::GIcon(gicon) => match cached_icon(gicon, self.icon.scale_factor()) {
+                Some(texture) => self.icon.set_paintable(Some(&texture)),
+                None => self.icon.set_from_gicon(gicon),
+            },
             IconSpec::Themed(name) | IconSpec::Symbolic(name) => {
                 self.icon.set_icon_name(Some(name))
             }

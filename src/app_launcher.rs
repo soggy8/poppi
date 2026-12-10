@@ -26,6 +26,19 @@ pub struct AppLauncher {
     matcher: Matcher,
 }
 
+impl AppLauncher {
+    /// Every app's icon (actions share their app's), without repeats.
+    pub fn icons(&self) -> Vec<gio::Icon> {
+        let mut icons: Vec<gio::Icon> = Vec::new();
+        for icon in self.apps.iter().filter_map(|app| app.icon.as_ref()) {
+            if !icons.iter().any(|known| known.equal(Some(icon))) {
+                icons.push(icon.clone());
+            }
+        }
+        icons
+    }
+}
+
 /// Score one app against a lowercase query. The name counts fully; keywords
 /// rank below any comparable name match; the description only counts for
 /// whole-word or substring hits and ranks last.

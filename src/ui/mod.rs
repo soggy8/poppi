@@ -397,6 +397,22 @@ impl Launcher {
         });
         launcher.update_wake_listener();
         launcher.watch_reminders();
+        launcher.preload_icons();
+        // The drawn icons depend on the icon theme and the display scale.
+        let weak = Rc::downgrade(&launcher);
+        gtk::IconTheme::for_display(&WidgetExt::display(&launcher.window)).connect_changed(
+            move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.preload_icons();
+                }
+            },
+        );
+        let weak = Rc::downgrade(&launcher);
+        launcher.window.connect_scale_factor_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.preload_icons();
+            }
+        });
         launcher
     }
 
@@ -528,6 +544,7 @@ impl Launcher {
             glib::idle_add_local_once(move || {
                 this.apps_reloading.set(false);
                 this.state.borrow_mut().apps = AppLauncher::load();
+                this.preload_icons();
                 this.refresh_if_visible();
             });
         });
@@ -614,6 +631,79 @@ impl Launcher {
         self.config.borrow().theme.width + 2 * CARD_MARGIN_SIDE
     }
 
+    /// Decode every app's icon a few at a time while idle, so results show
+    /// without loading icons the first time an app appears (10–30 ms a
+    /// frame otherwise). Runs again after the app list changes.
+    fn preload_icons(self: &Rc<Self>) {
+        let icons = self.state.borrow().apps.icons();
+        let theme = gtk::IconTheme::for_display(&WidgetExt::display(&self.window));
+        let direction = self.window.direction();
+        crate::rows::clear_icon_cache();
+        let weak = Rc::downgrade(self);
+        let mut pending = icons.into_iter();
+        glib::idle_add_local(move || {
+            let Some(this) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // Drawing needs the window's renderer; wait until it has one.
+            let Some(renderer) = this.window.renderer() else {
+                return glib::ControlFlow::Continue;
+            };
+            let scale = this.window.scale_factor();
+            let pixels = (crate::rows::ICON_SIZE * scale) as f32;
+            for icon in pending.by_ref().take(8) {
+                let Some(key) = crate::rows::icon_key(&icon, scale) else {
+                    continue;
+                };
+                let paintable = theme.lookup_by_gicon(
+                    &icon,
+                    crate::rows::ICON_SIZE,
+                    scale,
+                    direction,
+                    gtk::IconLookupFlags::empty(),
+                );
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, f64::from(pixels), f64::from(pixels));
+                if let Some(node) = snapshot.to_node() {
+                    let area = gtk::graphene::Rect::new(0.0, 0.0, pixels, pixels);
+                    crate::rows::cache_icon(key, renderer.render_texture(&node, Some(&area)));
+                }
+            }
+            if pending.len() == 0 {
+                // Decoding leaves freed buffers behind; give them back.
+                crate::utils::release_free_memory();
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// With POPPI_TRACE, log frames that take long to lay out and draw.
+    fn trace_paints(&self) {
+        thread_local! {
+            static CONNECTED: Cell<bool> = const { Cell::new(false) };
+        }
+        if CONNECTED.with(|c| c.replace(true)) {
+            return;
+        }
+        let Some(clock) = self.window.frame_clock() else {
+            CONNECTED.with(|c| c.set(false));
+            return;
+        };
+        let started = Rc::new(Cell::new(None::<std::time::Instant>));
+        let start = started.clone();
+        clock.connect_layout(move |_| start.set(Some(std::time::Instant::now())));
+        clock.connect_after_paint(move |_| {
+            if let Some(at) = started.take() {
+                let took = at.elapsed();
+                if took > std::time::Duration::from_millis(4) {
+                    eprintln!("poppi: frame laid out and drawn in {:.2?}", took);
+                }
+            }
+        });
+    }
+
     fn show(self: &Rc<Self>) {
         self.end_conversation();
         self.cancel_dictation();
@@ -642,6 +732,7 @@ impl Launcher {
         self.entry.grab_focus();
         self.fade_in();
         if trace_enabled() {
+            self.trace_paints();
             let presented = presenting.elapsed();
             let first = Cell::new(true);
             self.window.add_tick_callback(move |_, _| {
