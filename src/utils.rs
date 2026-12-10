@@ -82,9 +82,38 @@ pub fn shell_quote(s: &str) -> String {
 
 /// Spawn a process we never talk to again, reaping it in the background so a
 /// long-running launcher does not collect zombies.
+/// Whether Poppi chose GTK's renderer itself (see `use_software_renderer`).
+static OWN_RENDERER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draw with GTK's cairo renderer unless `GSK_RENDERER` is already set.
+/// Call before GTK starts, while there is only one thread.
+pub fn use_software_renderer() {
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+        OWN_RENDERER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Keep Poppi's own renderer choice out of what it starts, so GTK apps
+/// opened from it use their usual (GPU) renderer.
+pub fn clean_child_env(command: &mut Command) -> &mut Command {
+    if OWN_RENDERER.load(std::sync::atomic::Ordering::Relaxed) {
+        command.env_remove("GSK_RENDERER");
+    }
+    command
+}
+
+/// The same for apps and files opened through GIO.
+pub fn clean_launch_context(context: &gtk::gio::AppLaunchContext) {
+    use gtk::prelude::AppLaunchContextExt;
+    if OWN_RENDERER.load(std::sync::atomic::Ordering::Relaxed) {
+        context.unsetenv("GSK_RENDERER");
+    }
+}
+
 pub fn spawn_detached(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
+    let mut child = clean_child_env(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -376,6 +376,8 @@ Colors accept anything GTK CSS understands (`#rrggbb`, `rgba(...)`, names).
 
 Run it in the foreground with timings: `poppi_launcher --quit; POPPI_TRACE=1 poppi_launcher --daemon`, then open it. Each keystroke logs how long resolving and drawing took, and the start logs how long loading apps and the first frame took.
 
+Poppi draws with GTK's software renderer, which is quickest to start for a window this small and uses the least memory. To try a GPU renderer instead, set `GSK_RENDERER=ngl` (or `vulkan`) in its environment.
+
 ## 📋 Requirements
 
 - **Rust**: a recent stable toolchain (developed and tested with 1.92)

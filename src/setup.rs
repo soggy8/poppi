@@ -473,6 +473,7 @@ impl Setup {
 
     fn open_uri(&self, uri: &str) {
         let context = WidgetExt::display(&self.window).app_launch_context();
+        crate::utils::clean_launch_context(context.upcast_ref());
         if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, Some(&context)) {
             self.ai_status
                 .set_text(&format!("Could not open {}: {}", uri, e));

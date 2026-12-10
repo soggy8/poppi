@@ -1376,11 +1376,11 @@ impl Launcher {
 
     fn launch_context(&self) -> Option<gio::AppLaunchContext> {
         // Carries the activation token so the launched app may take focus.
-        Some(
-            WidgetExt::display(&self.window)
-                .app_launch_context()
-                .upcast(),
-        )
+        let context: gio::AppLaunchContext = WidgetExt::display(&self.window)
+            .app_launch_context()
+            .upcast();
+        crate::utils::clean_launch_context(&context);
+        Some(context)
     }
 
     fn copy_text(&self, text: &str) -> Result<(), String> {

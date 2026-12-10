@@ -425,6 +425,7 @@ impl SettingsWindow {
         open_config.connect_clicked(|button| {
             let uri = gtk::gio::File::for_path(Config::config_path()).uri();
             let context = WidgetExt::display(button).app_launch_context();
+            crate::utils::clean_launch_context(context.upcast_ref());
             if let Err(e) = gtk::gio::AppInfo::launch_default_for_uri(&uri, Some(&context)) {
                 eprintln!("Could not open config file: {}", e);
             }

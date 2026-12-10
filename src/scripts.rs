@@ -354,6 +354,7 @@ fn parse_output_line(script: &Script, line: &str) -> Option<ScriptItem> {
 /// Run a `list`-mode script on a worker thread with a strict timeout.
 pub fn query_list_script(script: &Script, filter: &str) -> Result<Vec<ScriptItem>, String> {
     let mut cmd = Command::new(&script.path);
+    utils::clean_child_env(&mut cmd);
     if !filter.trim().is_empty() {
         cmd.arg(filter.trim());
     }
