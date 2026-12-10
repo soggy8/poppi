@@ -1277,7 +1277,10 @@ impl LauncherState {
 
         // "pause", "next": control the media player that is running.
         // Typing a command's word exactly ("pause") puts it first.
-        for (extra, exact) in crate::extras::media_results(query).into_iter().rev() {
+        let extras = crate::extras::media_results(query)
+            .into_iter()
+            .chain(crate::extras::caffeine_results(query));
+        for (extra, exact) in extras.collect::<Vec<_>>().into_iter().rev() {
             if exact {
                 items.insert(0, ResultItem::Extra(extra));
             } else {

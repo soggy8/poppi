@@ -216,12 +216,13 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
         return Intent::Windows(filter.to_string());
     }
 
-    let engines: [(Engine, &[&str], bool); 5] = [
+    let engines: [(Engine, &[&str], bool); 6] = [
         (Engine::Youtube, &["yt", "youtube"], options.youtube),
         (Engine::Chatgpt, &["gpt", "chatgpt"], options.chatgpt),
         (Engine::Google, &["google"], true),
         (Engine::DuckDuckGo, &["ddg"], true),
         (Engine::Wikipedia, &["wiki", "wp"], true),
+        (Engine::Translate, &["tr", "translate"], true),
     ];
     for (engine, keywords, enabled) in engines {
         if !enabled {

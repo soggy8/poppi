@@ -6,6 +6,7 @@ use crate::emoji_picker::Emoji;
 use crate::markdown::{self, Block};
 use crate::matching::{self, Matcher};
 use crate::scripts::ScriptItemAction;
+use crate::search::Engine;
 use crate::state::{ResultItem, Turn, TurnStatus};
 use gtk::gdk;
 use gtk::gio;
@@ -396,6 +397,24 @@ impl RowSlot {
                 self.apply_icon(IconSpec::Symbolic("utilities-terminal-symbolic"));
                 self.apply_title(command, context, false, false, false);
                 self.apply_subtitle(Some("Run in terminal"));
+            }
+            ResultItem::Search {
+                engine: Engine::Translate,
+                query,
+            } => {
+                let (text, target) = crate::search::translation_target(query);
+                self.apply_icon(IconSpec::Symbolic("preferences-desktop-locale-symbolic"));
+                self.apply_title(text, context, false, false, false);
+                let language = crate::search::language_name(target);
+                let sub = if text == query.trim() {
+                    format!(
+                        "Translate to {} with Google Translate · end with \"to german\" for another language",
+                        language
+                    )
+                } else {
+                    format!("Translate to {} with Google Translate", language)
+                };
+                self.apply_subtitle(Some(&sub));
             }
             ResultItem::Search { engine, query } => {
                 self.apply_icon(IconSpec::Symbolic("system-search-symbolic"));
@@ -960,6 +979,10 @@ pub fn hints(
                 _ => vec![("↵", "Run")],
             },
             ResultItem::ItemAction { .. } => vec![("↵", "Run")],
+            ResultItem::Search {
+                engine: Engine::Translate,
+                ..
+            } => vec![("↵", "Translate")],
             ResultItem::Search { .. } => vec![("↵", "Search")],
             ResultItem::Alias {
                 target: AliasTarget::Url(_),

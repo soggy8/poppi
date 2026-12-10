@@ -19,6 +19,12 @@ pub enum Extra {
     /// Connect to a host typed after `ssh` that is not in the lists.
     SshTyped(String),
     Kill(Process),
+    /// Keep the computer awake (`minutes`: for how long, `None` until
+    /// turned off), or allow sleep again when it is on.
+    Caffeine {
+        on: bool,
+        minutes: Option<u32>,
+    },
 }
 
 impl Extra {
@@ -27,6 +33,8 @@ impl Extra {
             Extra::Media { command, player } => command.icon(player.playing),
             Extra::Ssh(_) | Extra::SshTyped(_) => "network-server-symbolic",
             Extra::Kill(_) => "process-stop-symbolic",
+            Extra::Caffeine { on: true, .. } => "weather-clear-night-symbolic",
+            Extra::Caffeine { on: false, .. } => "display-brightness-symbolic",
         }
     }
 
@@ -36,6 +44,12 @@ impl Extra {
             Extra::Ssh(host) => host.name.clone(),
             Extra::SshTyped(target) => format!("ssh {}", target),
             Extra::Kill(process) => process.name.clone(),
+            Extra::Caffeine { on: true, .. } => "Allow Sleep Again".to_string(),
+            Extra::Caffeine {
+                on: false,
+                minutes: Some(minutes),
+            } => format!("Keep Awake for {}", describe_minutes(*minutes)),
+            Extra::Caffeine { on: false, .. } => "Keep Awake".to_string(),
         }
     }
 
@@ -55,6 +69,10 @@ impl Extra {
                 };
                 format!("PID {} · {}", process.pid, command)
             }
+            Extra::Caffeine { on: true, .. } => caffeine::status(),
+            Extra::Caffeine { on: false, .. } => {
+                "Caffeine: the screen stays on and the computer does not sleep".to_string()
+            }
         }
     }
 
@@ -64,6 +82,8 @@ impl Extra {
             Extra::Media { command, player } => command.label(player.playing),
             Extra::Ssh(_) | Extra::SshTyped(_) => "Connect",
             Extra::Kill(_) => "End process",
+            Extra::Caffeine { on: true, .. } => "Turn off",
+            Extra::Caffeine { on: false, .. } => "Turn on",
         }
     }
 
@@ -73,7 +93,238 @@ impl Extra {
             Extra::Ssh(host) => connect(&host.target()),
             Extra::SshTyped(target) => connect(target),
             Extra::Kill(process) => process.terminate(),
+            Extra::Caffeine { on: true, .. } => {
+                caffeine::release();
+                Ok(())
+            }
+            Extra::Caffeine { on: false, minutes } => caffeine::hold(*minutes),
         }
+    }
+}
+
+fn describe_minutes(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{} min", m),
+        (h, 0) => format!("{} h", h),
+        (h, m) => format!("{} h {} min", h, m),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Caffeine
+
+/// `caffeine`, `caffeine 30m`, `awake 2h`: keep awake, optionally for a
+/// while; when it is already on, offer to turn it off.
+pub fn caffeine_results(query: &str) -> Vec<(Extra, bool)> {
+    let lower = query.trim().to_lowercase();
+    // "keep awake 2h" reads as "awake 2h"; "keep a" still finds it.
+    let lower = match lower.strip_prefix("keep ") {
+        Some(rest) if "awake".starts_with(rest.split(' ').next().unwrap_or("")) => rest.to_string(),
+        _ => lower,
+    };
+    let (word, rest) = match lower.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (lower.as_str(), ""),
+    };
+    const WORDS: [&str; 4] = ["caffeine", "coffee", "awake", "inhibit"];
+    let named = if rest.is_empty() {
+        word.chars().count() >= 3 && WORDS.iter().any(|w| w.starts_with(word))
+    } else {
+        WORDS.contains(&word)
+    };
+    if !named {
+        return Vec::new();
+    }
+    let exact = WORDS.contains(&word);
+    let minutes = parse_minutes(rest.trim_start_matches("for").trim());
+    if !rest.is_empty() && minutes.is_none() {
+        return Vec::new();
+    }
+    if caffeine::is_on() {
+        vec![(
+            Extra::Caffeine {
+                on: true,
+                minutes: None,
+            },
+            exact,
+        )]
+    } else {
+        vec![(Extra::Caffeine { on: false, minutes }, exact)]
+    }
+}
+
+/// `30m`, `30 min`, `2h`, `1.5h`, `90` (minutes).
+fn parse_minutes(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let number: f64 = text[..split].parse().ok()?;
+    let unit = text[split..].trim();
+    let minutes = match unit {
+        "" | "m" | "min" | "mins" | "minute" | "minutes" => number,
+        "h" | "hr" | "hrs" | "hour" | "hours" => number * 60.0,
+        _ => return None,
+    };
+    (1.0..=24.0 * 60.0)
+        .contains(&minutes)
+        .then(|| minutes.round() as u32)
+}
+
+mod caffeine {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Held {
+        /// Which service the cookie is from.
+        gnome: bool,
+        cookie: u32,
+        since: glib::DateTime,
+        until: Option<glib::DateTime>,
+        timer: Option<glib::SourceId>,
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+
+    pub fn is_on() -> bool {
+        HELD.with(|held| held.borrow().is_some())
+    }
+
+    pub fn status() -> String {
+        HELD.with(|held| match &*held.borrow() {
+            Some(Held {
+                until: Some(until), ..
+            }) => format!(
+                "Keeping awake until {}",
+                until
+                    .format("%H:%M")
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
+            ),
+            Some(Held { since, .. }) => format!(
+                "Keeping awake since {}",
+                since
+                    .format("%H:%M")
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
+            ),
+            None => String::new(),
+        })
+    }
+
+    fn call(
+        connection: &gio::DBusConnection,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        parameters: glib::Variant,
+    ) -> Result<glib::Variant, glib::Error> {
+        connection.call_sync(
+            Some(destination),
+            path,
+            interface,
+            method,
+            Some(&parameters),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )
+    }
+
+    /// Inhibit idle and suspend. The session releases it if the process
+    /// exits, so it lasts as long as Poppi keeps running.
+    pub fn hold(minutes: Option<u32>) -> Result<(), String> {
+        release();
+        let connection = session_bus().ok_or("Could not reach the session bus")?;
+        const REASON: &str = "Caffeine (Poppi Launcher)";
+        // GNOME: flags 4 (suspend) | 8 (idle).
+        let gnome = call(
+            &connection,
+            "org.gnome.SessionManager",
+            "/org/gnome/SessionManager",
+            "org.gnome.SessionManager",
+            "Inhibit",
+            ("com.poppi.launcher", 0u32, REASON, 12u32).to_variant(),
+        );
+        let (gnome, reply) = match gnome {
+            Ok(reply) => (true, reply),
+            Err(_) => {
+                let reply = call(
+                    &connection,
+                    "org.freedesktop.ScreenSaver",
+                    "/org/freedesktop/ScreenSaver",
+                    "org.freedesktop.ScreenSaver",
+                    "Inhibit",
+                    ("com.poppi.launcher", REASON).to_variant(),
+                )
+                .map_err(|e| format!("Could not keep the computer awake: {}", e.message()))?;
+                (false, reply)
+            }
+        };
+        let cookie = reply
+            .get::<(u32,)>()
+            .map(|(cookie,)| cookie)
+            .ok_or("Unexpected reply from the session")?;
+        let since = glib::DateTime::now_local().map_err(|e| e.to_string())?;
+        let until = minutes.and_then(|m| since.add_minutes(m as i32).ok());
+        let timer = minutes.map(|m| {
+            glib::timeout_add_seconds_local_once(m * 60, || {
+                HELD.with(|held| {
+                    if let Some(held) = held.borrow_mut().as_mut() {
+                        held.timer = None;
+                    }
+                });
+                release();
+            })
+        });
+        HELD.with(|held| {
+            *held.borrow_mut() = Some(Held {
+                gnome,
+                cookie,
+                since,
+                until,
+                timer,
+            })
+        });
+        Ok(())
+    }
+
+    pub fn release() {
+        let Some(held) = HELD.with(|held| held.borrow_mut().take()) else {
+            return;
+        };
+        if let Some(timer) = held.timer {
+            timer.remove();
+        }
+        let Some(connection) = session_bus() else {
+            return;
+        };
+        let _ = if held.gnome {
+            call(
+                &connection,
+                "org.gnome.SessionManager",
+                "/org/gnome/SessionManager",
+                "org.gnome.SessionManager",
+                "Uninhibit",
+                (held.cookie,).to_variant(),
+            )
+        } else {
+            call(
+                &connection,
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "UnInhibit",
+                (held.cookie,).to_variant(),
+            )
+        };
     }
 }
 
@@ -362,7 +613,9 @@ fn config_hosts(text: &str) -> Vec<String> {
         }
         for name in rest.split_whitespace() {
             let name = name.trim_matches('"');
-            if !name.is_empty() && !name.contains(['*', '?', '!']) && !hosts.iter().any(|h| h == name)
+            if !name.is_empty()
+                && !name.contains(['*', '?', '!'])
+                && !hosts.iter().any(|h| h == name)
             {
                 hosts.push(name.to_string());
             }
@@ -376,7 +629,10 @@ fn known_hosts(text: &str) -> Vec<(String, Option<u16>)> {
     let mut hosts: Vec<(String, Option<u16>)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('|') || line.starts_with('@')
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with('|')
+            || line.starts_with('@')
         {
             continue;
         }
@@ -530,7 +786,11 @@ fn own_processes() -> Vec<Process> {
     };
     let mut processes = Vec::new();
     for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
         if pid == me {
@@ -605,12 +865,109 @@ mod tests {
 
     #[test]
     fn media_commands_are_found_by_their_words() {
-        assert_eq!(MediaCommand::matching("pause"), vec![MediaCommand::PlayPause]);
+        assert_eq!(
+            MediaCommand::matching("pause"),
+            vec![MediaCommand::PlayPause]
+        );
         assert_eq!(MediaCommand::matching("next"), vec![MediaCommand::Next]);
         assert_eq!(MediaCommand::matching("prev"), vec![MediaCommand::Previous]);
         assert!(MediaCommand::matching("pl").is_empty());
         assert!(MediaCommand::matching("firefox").is_empty());
         assert_eq!(MediaCommand::matching("stop mu"), vec![MediaCommand::Stop]);
+    }
+
+    #[test]
+    fn caffeine_is_found_with_an_optional_duration() {
+        let found = caffeine_results;
+        assert_eq!(
+            found("caffeine"),
+            vec![(
+                Extra::Caffeine {
+                    on: false,
+                    minutes: None
+                },
+                true
+            )]
+        );
+        assert_eq!(
+            found("caf"),
+            vec![(
+                Extra::Caffeine {
+                    on: false,
+                    minutes: None
+                },
+                false
+            )]
+        );
+        assert_eq!(
+            found("awake 2h"),
+            vec![(
+                Extra::Caffeine {
+                    on: false,
+                    minutes: Some(120)
+                },
+                true
+            )]
+        );
+        assert_eq!(
+            found("caffeine for 45 min"),
+            vec![(
+                Extra::Caffeine {
+                    on: false,
+                    minutes: Some(45)
+                },
+                true
+            )]
+        );
+        assert!(found("caffeine latte").is_empty());
+        assert_eq!(
+            found("keep awake 2h"),
+            vec![(
+                Extra::Caffeine {
+                    on: false,
+                    minutes: Some(120)
+                },
+                true
+            )]
+        );
+        assert!(found("ca").is_empty());
+        assert!(found("calculator").is_empty());
+        assert_eq!(parse_minutes("1.5h"), Some(90));
+        assert_eq!(parse_minutes("0"), None);
+        assert_eq!(describe_minutes(90), "1 h 30 min");
+    }
+
+    /// Talks to the real session: `cargo test -- --ignored caffeine_live`.
+    #[test]
+    #[ignore]
+    fn caffeine_live() {
+        let inhibited = || {
+            session_bus()
+                .unwrap()
+                .call_sync(
+                    Some("org.gnome.SessionManager"),
+                    "/org/gnome/SessionManager",
+                    "org.gnome.SessionManager",
+                    "IsInhibited",
+                    Some(&(8u32,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    2000,
+                    gio::Cancellable::NONE,
+                )
+                .unwrap()
+                .get::<(bool,)>()
+                .unwrap()
+                .0
+        };
+        let before = inhibited();
+        caffeine::hold(Some(1)).unwrap();
+        assert!(caffeine::is_on());
+        assert!(inhibited());
+        println!("{}", caffeine::status());
+        caffeine::release();
+        assert!(!caffeine::is_on());
+        assert_eq!(inhibited(), before);
     }
 
     #[test]
@@ -647,6 +1004,9 @@ mod tests {
             .iter()
             .all(|item| matches!(item, Extra::Kill(p) if p.pid != me)));
         assert!(kill_results("", 10).is_empty());
-        assert_eq!(uid_of("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+        assert_eq!(
+            uid_of("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"),
+            Some(1000)
+        );
     }
 }
