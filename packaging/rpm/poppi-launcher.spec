@@ -2,11 +2,11 @@
 # it downloads crates during the build, so it needs network access
 # (in COPR: enable "Enable internet access during builds").
 #
-#   git archive --prefix=poppi-launcher-0.6.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.6.0.tar.gz HEAD
+#   git archive --prefix=poppi-launcher-0.7.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.7.0.tar.gz HEAD
 #   rpmbuild -bb packaging/rpm/poppi-launcher.spec
 
 Name:           poppi-launcher
-Version:        0.6.0
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Fast application launcher for GNOME
 
@@ -51,6 +51,11 @@ install -Dm644 data/com.poppi.launcher.svg %{buildroot}%{_datadir}/icons/hicolor
 %{_datadir}/icons/hicolor/scalable/apps/com.poppi.launcher.svg
 
 %changelog
+* Thu Dec 10 2026 andrej - 0.7.0-1
+- Learns from Albert's history on the first start; Quit a running app
+  from its action menu; one typo forgiven in app names; "100 eur" alone
+  converts into the home currency; option to keep the last search;
+  sentences starting with a program's name are no longer commands first
 * Thu Dec 10 2026 andrej - 0.6.0-1
 - Software renderer by default (faster start, less memory); app icons
   drawn ahead of time; matching files and GNOME Settings pages in the
