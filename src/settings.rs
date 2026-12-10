@@ -346,6 +346,15 @@ impl SettingsWindow {
             "Convert currencies (downloads ECB rates from frankfurter.dev)",
             current.calculator.currency,
         );
+        let home_currency = Entry::new();
+        home_currency.set_text(&current.calculator.home_currency);
+        home_currency.set_placeholder_text(Some(&crate::units::home_currency("").to_uppercase()));
+        home_currency.set_width_chars(8);
+        labelled(
+            &main_box,
+            "Your currency, for amounts like \"100 eur\"",
+            &home_currency,
+        );
 
         section(&main_box, "Files");
         let files_enabled = check(
@@ -548,6 +557,7 @@ impl SettingsWindow {
                 }
                 config.calculator.enabled = calculator.is_active();
                 config.calculator.currency = currency.is_active();
+                config.calculator.home_currency = home_currency.text().trim().to_uppercase();
                 config.files.enabled = files_enabled.is_active();
                 config.files.include_hidden = files_hidden.is_active();
                 config.files.in_main_search = files_in_main.is_active();

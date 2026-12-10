@@ -426,6 +426,209 @@ impl Rates {
     }
 }
 
+/// Currencies a bare amount ("100 eur") is taken to be in: the ECB's and
+/// the pegged ones. Other three-letter words stay text.
+const KNOWN_CURRENCIES: [&str; 38] = [
+    "aud", "bgn", "brl", "cad", "chf", "cny", "czk", "dkk", "eur", "gbp", "hkd", "huf", "idr",
+    "ils", "inr", "isk", "jpy", "krw", "mxn", "myr", "nok", "nzd", "php", "pln", "ron", "sek",
+    "sgd", "thb", "try", "usd", "zar", "mkd", "bam", "hrk", "xof", "xaf", "cve", "xpf",
+];
+
+/// "100 eur" or "€20" alone: a conversion into the home currency (or, for
+/// an amount already in it, into euros, or dollars from euros).
+pub fn bare_amount(query: &str, home: &str) -> Option<Request> {
+    let lower = query.trim().to_lowercase();
+    // A leading symbol: "€20", "$5".
+    let (symbol, rest) = match lower.chars().next()? {
+        c @ ('€' | '$' | '£' | '¥') => {
+            (Some(c.to_string()), lower[c.len_utf8()..].trim_start())
+        }
+        _ => (None, lower.as_str()),
+    };
+    let number_end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+        .unwrap_or(rest.len());
+    let (number, unit) = rest.split_at(number_end);
+    let amount: f64 = number.replace(',', "").parse().ok()?;
+    let unit = unit.trim();
+    let name = match (symbol, unit.is_empty()) {
+        (Some(symbol), true) => symbol,
+        (None, false) if !unit.contains(char::is_whitespace) => unit.to_string(),
+        _ => return None,
+    };
+    let code = currency_code(&name)?;
+    if !KNOWN_CURRENCIES.contains(&code.as_str()) || lookup(&name).is_some() {
+        return None;
+    }
+    // Rates are known for these only.
+    let home = if KNOWN_CURRENCIES.contains(&home) {
+        home
+    } else {
+        "eur"
+    };
+    let to = if code != home {
+        home
+    } else if code == "eur" {
+        "usd"
+    } else {
+        "eur"
+    };
+    Some(Request {
+        amount,
+        from: name,
+        to: to.to_string(),
+    })
+}
+
+/// The currency to convert bare amounts into: the configured one, else the
+/// one used where the clock is set (a better guide than the language,
+/// which is often en_US anywhere), else the locale's country's, else USD.
+pub fn home_currency(configured: &str) -> String {
+    let configured = configured.trim().to_lowercase();
+    if let Some(code) = currency_code(&configured) {
+        return code;
+    }
+    static DETECTED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DETECTED
+        .get_or_init(|| {
+            let zone = std::env::var("TZ")
+                .ok()
+                .map(|tz| tz.trim_start_matches(':').to_string())
+                .or_else(|| {
+                    std::fs::read_link("/etc/localtime")
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            let zone = zone
+                .rsplit_once("zoneinfo/")
+                .map(|(_, z)| z)
+                .unwrap_or(&zone);
+            let locale = ["LC_ALL", "LC_MONETARY", "LANG"]
+                .iter()
+                .filter_map(|var| std::env::var(var).ok())
+                .find(|value| !value.is_empty())
+                .unwrap_or_default();
+            currency_for_zone(zone)
+                .or_else(|| currency_for_locale(&locale))
+                .unwrap_or("usd")
+                .to_string()
+        })
+        .clone()
+}
+
+fn currency_for_zone(zone: &str) -> Option<&'static str> {
+    const ZONES: [(&str, &str); 58] = [
+        ("Europe/Skopje", "mkd"),
+        ("Europe/Belgrade", "rsd"),
+        ("Europe/Sofia", "bgn"),
+        ("Europe/Bucharest", "ron"),
+        ("Europe/Tirane", "all"),
+        ("Europe/Sarajevo", "bam"),
+        ("Europe/Istanbul", "try"),
+        ("Europe/London", "gbp"),
+        ("Europe/Zurich", "chf"),
+        ("Europe/Oslo", "nok"),
+        ("Europe/Stockholm", "sek"),
+        ("Europe/Copenhagen", "dkk"),
+        ("Europe/Warsaw", "pln"),
+        ("Europe/Prague", "czk"),
+        ("Europe/Budapest", "huf"),
+        ("Europe/Kyiv", "uah"),
+        ("Europe/Kiev", "uah"),
+        ("Europe/Moscow", "rub"),
+        ("Atlantic/Reykjavik", "isk"),
+        ("Europe/Chisinau", "mdl"),
+        ("Europe/Berlin", "eur"),
+        ("Europe/Paris", "eur"),
+        ("Europe/Madrid", "eur"),
+        ("Europe/Rome", "eur"),
+        ("Europe/Amsterdam", "eur"),
+        ("Europe/Brussels", "eur"),
+        ("Europe/Vienna", "eur"),
+        ("Europe/Lisbon", "eur"),
+        ("Europe/Dublin", "eur"),
+        ("Europe/Helsinki", "eur"),
+        ("Europe/Athens", "eur"),
+        ("Europe/Zagreb", "eur"),
+        ("Europe/Ljubljana", "eur"),
+        ("Europe/Podgorica", "eur"),
+        ("Europe/Bratislava", "eur"),
+        ("Europe/Tallinn", "eur"),
+        ("Europe/Riga", "eur"),
+        ("Europe/Vilnius", "eur"),
+        ("Europe/Luxembourg", "eur"),
+        ("Europe/Malta", "eur"),
+        ("Asia/Nicosia", "eur"),
+        ("America/Toronto", "cad"),
+        ("America/Vancouver", "cad"),
+        ("America/Mexico_City", "mxn"),
+        ("America/Sao_Paulo", "brl"),
+        ("Asia/Tokyo", "jpy"),
+        ("Asia/Shanghai", "cny"),
+        ("Asia/Hong_Kong", "hkd"),
+        ("Asia/Seoul", "krw"),
+        ("Asia/Kolkata", "inr"),
+        ("Asia/Singapore", "sgd"),
+        ("Asia/Dubai", "aed"),
+        ("Asia/Jerusalem", "ils"),
+        ("Asia/Bangkok", "thb"),
+        ("Asia/Jakarta", "idr"),
+        ("Asia/Manila", "php"),
+        ("Pacific/Auckland", "nzd"),
+        ("Africa/Johannesburg", "zar"),
+    ];
+    if let Some((_, code)) = ZONES.iter().find(|(z, _)| *z == zone) {
+        return Some(code);
+    }
+    if zone.starts_with("Australia/") {
+        return Some("aud");
+    }
+    None
+}
+
+/// `de_DE.UTF-8` -> eur, `mk_MK` -> mkd.
+fn currency_for_locale(locale: &str) -> Option<&'static str> {
+    let country = locale.split(['.', '@']).next()?.split_once('_')?.1;
+    const COUNTRIES: [(&str, &str); 24] = [
+        ("US", "usd"),
+        ("GB", "gbp"),
+        ("MK", "mkd"),
+        ("RS", "rsd"),
+        ("BG", "bgn"),
+        ("RO", "ron"),
+        ("CH", "chf"),
+        ("SE", "sek"),
+        ("NO", "nok"),
+        ("DK", "dkk"),
+        ("PL", "pln"),
+        ("CZ", "czk"),
+        ("HU", "huf"),
+        ("TR", "try"),
+        ("JP", "jpy"),
+        ("CN", "cny"),
+        ("IN", "inr"),
+        ("CA", "cad"),
+        ("AU", "aud"),
+        ("BR", "brl"),
+        ("MX", "mxn"),
+        ("KR", "krw"),
+        ("ZA", "zar"),
+        ("NZ", "nzd"),
+    ];
+    const EURO: [&str; 20] = [
+        "DE", "FR", "ES", "IT", "NL", "BE", "AT", "PT", "IE", "FI", "GR", "HR", "SI", "SK", "EE",
+        "LV", "LT", "LU", "MT", "CY",
+    ];
+    if EURO.contains(&country) {
+        return Some("eur");
+    }
+    COUNTRIES
+        .iter()
+        .find(|(c, _)| *c == country)
+        .map(|(_, code)| *code)
+}
+
 /// True when both names look like currencies rather than units.
 pub fn looks_like_currency(request: &Request) -> bool {
     currency_code(&request.from).is_some()
@@ -456,6 +659,42 @@ fn format_money(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_amounts_convert_into_the_home_currency() {
+        let to = |query: &str, home: &str| bare_amount(query, home).map(|r| r.to);
+        assert_eq!(to("100 eur", "mkd").as_deref(), Some("mkd"));
+        assert_eq!(to("€20", "mkd").as_deref(), Some("mkd"));
+        assert_eq!(to("1,000 denars", "mkd").as_deref(), Some("eur"));
+        assert_eq!(to("50 eur", "eur").as_deref(), Some("usd"));
+        // No rates for the dinar: euros instead.
+        assert_eq!(to("10 usd", "rsd").as_deref(), Some("eur"));
+        assert_eq!(bare_amount("100 eur", "mkd").unwrap().amount, 100.0);
+        assert_eq!(bare_amount("1,000 denars", "mkd").unwrap().amount, 1000.0);
+        for text in [
+            "3 cat",
+            "100 m",
+            "100 e",
+            "5 km",
+            "100",
+            "eur",
+            "100 eur usd",
+        ] {
+            assert!(bare_amount(text, "mkd").is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn home_currency_follows_zone_then_locale() {
+        assert_eq!(currency_for_zone("Europe/Skopje"), Some("mkd"));
+        assert_eq!(currency_for_zone("Australia/Perth"), Some("aud"));
+        assert_eq!(currency_for_zone("America/Lima"), None);
+        assert_eq!(currency_for_locale("de_AT.UTF-8"), Some("eur"));
+        assert_eq!(currency_for_locale("en_US.UTF-8"), Some("usd"));
+        assert_eq!(currency_for_locale("C"), None);
+        assert_eq!(home_currency("MKD"), "mkd");
+        assert_eq!(home_currency("denar"), "mkd");
+    }
 
     fn conv(query: &str) -> Option<String> {
         convert(&parse(query)?)

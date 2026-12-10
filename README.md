@@ -159,7 +159,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
    - Functions: `sqrt cbrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`, with or without parentheses (`sqrt 16`)
    - Parentheses still open while you type are closed for the result: `(1+2` shows 3.
    - **Units**: `5 km in miles`, `10 cm to in`, `2 gb in mb`, `90 min in h`, `100 km/h in mph`, `100 f to c`. Length, mass, volume, data, time, speed, area and temperature.
-   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`, `1000 denars in euro`. Codes, symbols (`€`, `$`, `£`) and common names work. Currencies held at a fixed rate to the euro that the ECB does not publish (MKD, BAM, BGN, XOF, XAF, …) use that rate. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
+   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`, `1000 denars in euro`. Codes, symbols (`€`, `$`, `£`) and common names work. An amount alone (`100 eur`, `€20`) converts into your currency: the one where your clock's time zone is (Europe/Skopje: MKD), or `home_currency` under `[calculator]`. Currencies held at a fixed rate to the euro that the ECB does not publish (MKD, BAM, BGN, XOF, XAF, …) use that rate. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
 
 5. **Ask AI**: anything ending in `?`, starting with `ask ` or `ai `, or prefixed with a configured model name (`sonnet `, `llama `, `gemini `, `codex `, …). See below.
 
@@ -299,6 +299,7 @@ chatgpt_enabled = true
 [calculator]
 enabled = true
 currency = true               # download ECB exchange rates for currency conversion
+home_currency = ""            # for "100 eur" alone, e.g. "MKD"; empty: from the time zone
 
 [ai]
 enabled = true

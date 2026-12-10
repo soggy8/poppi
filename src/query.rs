@@ -81,6 +81,8 @@ pub struct ParseOptions {
     pub scripts: BTreeSet<String>,
     /// Names of the AI models, each usable as a prefix.
     pub models: BTreeSet<String>,
+    /// ISO code (lowercase) a bare amount like "100 eur" converts into.
+    pub home_currency: String,
 }
 
 impl Default for ParseOptions {
@@ -95,6 +97,7 @@ impl Default for ParseOptions {
             aliases: BTreeMap::new(),
             scripts: BTreeSet::new(),
             models: ["haiku", "sonnet"].map(String::from).into(),
+            home_currency: "usd".to_string(),
         }
     }
 }
@@ -276,6 +279,9 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
             };
         }
         if let Some(request) = units::parse(query) {
+            return Intent::Convert(request);
+        }
+        if let Some(request) = units::bare_amount(query, &options.home_currency) {
             return Intent::Convert(request);
         }
     }

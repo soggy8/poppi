@@ -793,6 +793,7 @@ impl LauncherState {
             aliases: config.aliases.clone(),
             scripts: self.scripts.keywords(),
             models: config.ai.models.keys().cloned().collect(),
+            home_currency: units::home_currency(&config.calculator.home_currency),
         };
 
         // A conversation takes over the bar: whatever is typed next is a
@@ -1417,6 +1418,29 @@ mod tests {
             ClipboardHistory::new(30),
             &Config::default(),
         )
+    }
+
+    /// Shows what the launcher makes of each input, without a window:
+    /// `PROBE='2+2|100 eur|fire' cargo test -- --ignored --nocapture probe_inputs`.
+    #[test]
+    #[ignore]
+    fn probe_inputs() {
+        let mut s = state();
+        let config = Config::default();
+        for q in std::env::var("PROBE").unwrap_or_default().split('|') {
+            s.update(q, &config);
+            let shown: Vec<String> = s
+                .results
+                .iter()
+                .take(3)
+                .map(|r| match r {
+                    ResultItem::Calc { result, .. } => format!("= {}", result),
+                    ResultItem::Info(t) => format!("info {}", t),
+                    other => format!("{:?}", std::mem::discriminant(other)),
+                })
+                .collect();
+            println!("{:28} {:?} {}", q, s.mode, shown.join(" ; "));
+        }
     }
 
     /// Every prefix of many odd inputs goes through the whole pipeline

@@ -83,6 +83,9 @@ pub struct CalculatorConfig {
     /// Currency conversion downloads exchange rates (ECB, via
     /// frankfurter.dev) at most twice a day.
     pub currency: bool,
+    /// Currency a bare amount ("100 eur") is converted into, e.g. "MKD".
+    /// Empty: the one used where the clock's time zone is.
+    pub home_currency: String,
 }
 
 /// Clipboard history is kept in memory only.
@@ -226,6 +229,7 @@ impl Default for CalculatorConfig {
         Self {
             enabled: true,
             currency: true,
+            home_currency: String::new(),
         }
     }
 }
