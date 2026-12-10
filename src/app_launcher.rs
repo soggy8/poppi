@@ -23,6 +23,19 @@ pub struct App {
     window_classes: Vec<String>,
 }
 
+/// The app's icon, or none when it names an image file that is not there
+/// (the row then shows the generic icon instead of GTK warning about it).
+fn usable_icon(info: &gio::AppInfo) -> Option<gio::Icon> {
+    let icon = info.icon()?;
+    if let Some(file) = icon.downcast_ref::<gio::FileIcon>() {
+        let missing = file.file().path().is_some_and(|path| !path.exists());
+        if missing {
+            return None;
+        }
+    }
+    Some(icon)
+}
+
 /// Programs that start apps rather than being one: their name says nothing
 /// about which app a process belongs to.
 const LAUNCHERS: [&str; 14] = [
@@ -222,7 +235,7 @@ impl AppLauncher {
                             // Also found as "firefox private".
                             keywords_lower: vec![format!("{} {}", name, label).to_lowercase()],
                             window_classes: Vec::new(),
-                            icon: info.icon(),
+                            icon: usable_icon(&info),
                             action: Some(action.to_string()),
                             description: Some(name.clone()),
                             name: label,
@@ -237,7 +250,7 @@ impl AppLauncher {
                     description_lower: description.as_ref().map(|d| d.to_lowercase()),
                     keywords_lower,
                     window_classes,
-                    icon: info.icon(),
+                    icon: usable_icon(&info),
                     action: None,
                     id,
                     name,
