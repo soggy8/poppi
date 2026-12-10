@@ -2,11 +2,11 @@
 # it downloads crates during the build, so it needs network access
 # (in COPR: enable "Enable internet access during builds").
 #
-#   git archive --prefix=poppi-launcher-0.4.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.4.0.tar.gz HEAD
+#   git archive --prefix=poppi-launcher-0.5.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.5.0.tar.gz HEAD
 #   rpmbuild -bb packaging/rpm/poppi-launcher.spec
 
 Name:           poppi-launcher
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Fast application launcher for GNOME
 
@@ -51,6 +51,10 @@ install -Dm644 data/com.poppi.launcher.svg %{buildroot}%{_datadir}/icons/hicolor
 %{_datadir}/icons/hicolor/scalable/apps/com.poppi.launcher.svg
 
 %changelog
+* Thu Dec 10 2026 andrej - 0.5.0-1
+- Media controls, SSH hosts, kill, caffeine, translate, Wikipedia,
+  time/date and hashes; --settings and --setup; a terminal setting;
+  faster first show; Clipboard Indicator history; reliable --quit
 * Thu Dec 10 2026 andrej - 0.4.0-1
 - Fix the background service starting unstyled; learn picks per query;
   faster file search; take over from Albert in setup
