@@ -1087,7 +1087,6 @@ impl Launcher {
         *self.watched_files_config.borrow_mut() = Some(files_config.clone());
     }
 
-    /// Walk the configured directories on a worker thread.
     /// On the very first start, learn what was launched with Albert and
     /// for what was typed, so ranking already fits the user's habits.
     fn import_albert_history(self: &Rc<Self>) {
@@ -1115,6 +1114,7 @@ impl Launcher {
         });
     }
 
+    /// Walk the configured directories on a worker thread.
     fn load_file_index(self: &Rc<Self>, config: &Config) {
         self.ensure_file_monitors(&config.files);
         let this = self.clone();
