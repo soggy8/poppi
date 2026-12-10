@@ -173,6 +173,9 @@ pub fn warm_up(app: &Application, config: &Rc<RefCell<Config>>, config_error: Op
             // Create the surface and renderer now rather than on the first
             // shortcut press, which would otherwise take three times as long.
             WidgetExt::realize(&launcher.window);
+            // Build the rows of the opening view now as well (16 ms of the
+            // first show otherwise); showing then only reuses them.
+            launcher.refresh();
             // Index files in the background so the first search finds them.
             let config = launcher.config.borrow().clone();
             if launcher.state.borrow_mut().wants_file_index(&config) {
