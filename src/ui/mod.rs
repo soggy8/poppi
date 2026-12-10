@@ -827,11 +827,41 @@ impl Launcher {
         self.pause_wake_listener(false);
         if self.config.borrow().behavior.stay_resident {
             self.window.set_visible(false);
+            self.restart_if_updated();
         } else {
             LAUNCHER.with(|slot| slot.borrow_mut().take());
             self.window.destroy();
         }
         self.dismissing.set(false);
+    }
+
+    /// After an update was installed, the resident process would go on
+    /// running the old version until logout. Restart into the new one
+    /// when the launcher is hidden, unless that would close a settings
+    /// window or end "keep awake".
+    fn restart_if_updated(&self) {
+        let Some(exe) = crate::utils::replaced_executable() else {
+            return;
+        };
+        let busy = self.app.windows().iter().any(|w| w.is_visible());
+        if busy || crate::extras::caffeine_on() {
+            return;
+        }
+        eprintln!("poppi: {} was updated; restarting into it", exe.display());
+        // The new one starts once this one has left the session bus.
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sleep 0.5; exec \"$0\" --daemon")
+            .arg(&exe);
+        // Its messages go where ours went (the journal, a log file).
+        let started = crate::utils::clean_child_env(&mut command)
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        match started {
+            Ok(_) => self.app.quit(),
+            Err(error) => eprintln!("poppi: could not restart: {}", error),
+        }
     }
 
     /// What is selected in other apps and on the clipboard right now, for

@@ -31,6 +31,14 @@ pub fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// This program's file, when it was replaced on disk after this process
+/// started (an update was installed), so the process can restart into it.
+pub fn replaced_executable() -> Option<PathBuf> {
+    let link = std::fs::read_link("/proc/self/exe").ok()?;
+    let path = PathBuf::from(link.to_str()?.strip_suffix(" (deleted)")?);
+    is_executable(&path).then_some(path)
+}
+
 /// Look `cmd` up in the given directories without involving a shell.
 pub fn find_in_dirs<I, P>(cmd: &str, dirs: I) -> Option<PathBuf>
 where

@@ -102,6 +102,12 @@ impl Extra {
     }
 }
 
+/// Whether Poppi is keeping the computer awake (the hold ends with the
+/// process).
+pub fn caffeine_on() -> bool {
+    caffeine::is_on()
+}
+
 fn describe_minutes(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{} min", m),

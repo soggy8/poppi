@@ -378,7 +378,7 @@ Colors accept anything GTK CSS understands (`#rrggbb`, `rgba(...)`, names).
 
 ### Switching from Albert
 
-In short: `make install`, then `poppi_launcher --setup`. The setup sets the shortcut and starts Poppi at login. If Albert has the keys (say Ctrl+Space), the setup offers to take them over (Albert's entry stays in GNOME Settings, without keys) and to stop Albert starting at login. Most Albert plugins have a counterpart: applications, files and paths, calculator and units, currencies, clipboard (with Clipboard Indicator's history), web search, SSH, MPRIS, caffeine, hash, date and time, kill, Wikipedia and translation.
+In short: `make install`, then `poppi_launcher --setup`. After a later `make install`, the running Poppi switches to the new version by itself the next time it is hidden. The setup sets the shortcut and starts Poppi at login. If Albert has the keys (say Ctrl+Space), the setup offers to take them over (Albert's entry stays in GNOME Settings, without keys) and to stop Albert starting at login. Most Albert plugins have a counterpart: applications, files and paths, calculator and units, currencies, clipboard (with Clipboard Indicator's history), web search, SSH, MPRIS, caffeine, hash, date and time, kill, Wikipedia and translation.
 
 On its first start Poppi also learns from Albert's history (`~/.local/share/albert/albert.db`, read only): every app you launched with Albert counts as launched with Poppi, for what you had typed. If `f` always opened Files in Albert, it does in Poppi from the start. This happens once, while Poppi has no usage data of its own; delete `~/.local/state/poppi_launcher/usage.json` and `picks.json` to forget it.
 
