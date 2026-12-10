@@ -282,6 +282,12 @@ same keys) and writes an XDG autostart entry.
   model, code block copy and `Escape` cancellation) in a headless mutter
   session, checking the resulting state. `--shots DIR` saves screenshots,
   `--theme light` switches palette, `--claude` and `--ollama` test live models.
+- `scripts/soak.sh [CYCLES] [STEP_MS]`: shows, types through the main modes
+  and hides the release build thousands of times in headless mutter, sampling
+  resident memory; it should level off (about 75 MB) and print no warnings.
+- `cargo test -- --ignored --nocapture real_apps_ranking` prints the top apps
+  for common queries on this machine; with `POPPI_RANK_ALBERT=1` as if
+  Albert's history had been imported.
 - Three ignored tests touch the real desktop, keyring and network:
   `cargo test -- --ignored --nocapture lists_windows`, `keyring_round_trip` and
   `POPPI_AI_TEST=provider[:model] cargo test -- --ignored --nocapture asks_for_real`.
