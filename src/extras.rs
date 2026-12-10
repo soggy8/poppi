@@ -902,7 +902,10 @@ fn own_processes() -> Vec<Process> {
         if cmdline.is_empty() {
             continue;
         }
-        let name = std::fs::read_to_string(dir.join("comm"))
+        // The same as /proc/PID/comm, without reading another file.
+        let name = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:"))
             .map(|n| n.trim().to_string())
             .unwrap_or_default();
         let command: String = String::from_utf8_lossy(&cmdline)
@@ -1161,6 +1164,18 @@ mod tests {
             source: HostSource::KnownHosts,
         };
         assert_eq!(host.target(), "ssh://pi.local:2222");
+    }
+
+    /// How long listing your processes takes:
+    /// `cargo test --release -- --ignored --nocapture time_process_list`
+    #[test]
+    #[ignore]
+    fn time_process_list() {
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let count = own_processes().len();
+            println!("{} processes in {:?}", count, started.elapsed());
+        }
     }
 
     #[test]
