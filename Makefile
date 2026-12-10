@@ -24,7 +24,9 @@ smoke:
 
 install: build
 	install -Dm755 target/release/poppi_launcher $(DESTDIR)$(BINDIR)/poppi_launcher
-	install -Dm644 data/com.poppi.launcher.desktop $(DESTDIR)$(APPDIR)/com.poppi.launcher.desktop
+	# Full path: the session's PATH often lacks ~/.local/bin.
+	install -d $(DESTDIR)$(APPDIR)
+	sed "s|^Exec=poppi_launcher|Exec=$(BINDIR)/poppi_launcher|" data/com.poppi.launcher.desktop > $(DESTDIR)$(APPDIR)/com.poppi.launcher.desktop
 	install -Dm644 data/com.poppi.launcher.svg $(DESTDIR)$(ICONDIR)/com.poppi.launcher.svg
 	install -d $(DESTDIR)$(SYSTEMDUSERDIR)
 	sed "s|@BINDIR@|$(BINDIR)|g" data/poppi-launcher.service > $(DESTDIR)$(SYSTEMDUSERDIR)/poppi-launcher.service
