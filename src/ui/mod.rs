@@ -593,6 +593,23 @@ impl Launcher {
             .clipboard()
             .connect_changed(move |_| this.remember_clipboard());
 
+        // Only the card takes clicks: one in the transparent margin around
+        // it (its shadow) goes to the window below, and focus moving there
+        // dismisses the launcher like any click outside.
+        let weak = Rc::downgrade(self);
+        self.window.connect_realize(move |window| {
+            let Some(clock) = window.frame_clock() else {
+                return;
+            };
+            let weak = weak.clone();
+            let last = Cell::new((0, 0, 0, 0));
+            clock.connect_after_paint(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.update_input_region(&last);
+                }
+            });
+        });
+
         // Alt+F4 and friends go through the same path as Escape.
         let this = self.clone();
         self.window.connect_close_request(move |_| {
@@ -1127,6 +1144,38 @@ impl Launcher {
             self.list_box.append(&slot.row);
             active.push(slot);
         }
+    }
+
+    fn update_input_region(&self, last: &Cell<(i32, i32, i32, i32)>) {
+        let (Some(card), Some(surface)) = (self.window.child(), self.window.surface()) else {
+            return;
+        };
+        let Some(bounds) = card.compute_bounds(&self.window) else {
+            return;
+        };
+        let (offset_x, offset_y) = self.window.surface_transform();
+        let rect = (
+            (f64::from(bounds.x()) + offset_x).floor() as i32,
+            (f64::from(bounds.y()) + offset_y).floor() as i32,
+            bounds.width().ceil() as i32,
+            bounds.height().ceil() as i32,
+        );
+        if rect == last.get() || rect.2 <= 0 || rect.3 <= 0 {
+            return;
+        }
+        last.set(rect);
+        if trace_enabled() {
+            eprintln!(
+                "poppi: input region {:?} of {}x{}",
+                rect,
+                surface.width(),
+                surface.height()
+            );
+        }
+        let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
+            rect.0, rect.1, rect.2, rect.3,
+        ));
+        surface.set_input_region(&region);
     }
 
     fn resize_window_to_content(&self) {

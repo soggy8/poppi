@@ -381,7 +381,10 @@ org.gnome.shell.keybindings toggle-overview ['<Super>s']";
     #[test]
     fn commands_use_full_paths_outside_system_dirs() {
         use std::path::Path;
-        assert_eq!(command_for(Path::new("/usr/bin/poppi_launcher")), "poppi_launcher");
+        assert_eq!(
+            command_for(Path::new("/usr/bin/poppi_launcher")),
+            "poppi_launcher"
+        );
         assert_eq!(
             command_for(Path::new("/home/me/.local/bin/poppi_launcher")),
             "/home/me/.local/bin/poppi_launcher"
