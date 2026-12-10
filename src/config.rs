@@ -58,6 +58,9 @@ pub struct BehaviorConfig {
     pub max_results: usize,
     /// How many past queries to remember. 0 disables history.
     pub history_size: usize,
+    /// Terminal for commands and "Open Terminal Here", e.g. "kitty".
+    /// Empty: $TERMINAL, then the desktop's default.
+    pub terminal: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,6 +199,7 @@ impl Default for BehaviorConfig {
             stay_resident: true,
             max_results: 5,
             history_size: 50,
+            terminal: String::new(),
         }
     }
 }

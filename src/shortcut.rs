@@ -185,8 +185,15 @@ fn launcher_in_entry(entry: &str) -> Option<&'static str> {
     if disabled {
         return None;
     }
-    let exec = entry.lines().find_map(|line| line.trim().strip_prefix("Exec="))?;
-    let program = exec.split_whitespace().next()?.rsplit('/').next()?.to_lowercase();
+    let exec = entry
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Exec="))?;
+    let program = exec
+        .split_whitespace()
+        .next()?
+        .rsplit('/')
+        .next()?
+        .to_lowercase();
     OTHER_LAUNCHERS.into_iter().find(|name| program == *name)
 }
 
@@ -364,10 +371,14 @@ org.gnome.shell.keybindings toggle-overview ['<Super>s']";
             Some("ulauncher")
         );
         assert_eq!(launcher_in_entry("[Desktop Entry]\nExec=albertine\n"), None);
-        assert_eq!(launcher_in_entry("[Desktop Entry]\nExec=remmina -i\n"), None);
+        assert_eq!(
+            launcher_in_entry("[Desktop Entry]\nExec=remmina -i\n"),
+            None
+        );
         assert_eq!(launcher_in_entry(&format!("{}Hidden=true\n", albert)), None);
 
-        let path = std::env::temp_dir().join(format!("poppi-albert-{}.desktop", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("poppi-albert-{}.desktop", std::process::id()));
         std::fs::write(&path, format!("{}X-GNOME-Autostart-enabled=true\n", albert)).unwrap();
         disable_autostart_entry(&path).unwrap();
         let disabled = std::fs::read_to_string(&path).unwrap();

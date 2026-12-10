@@ -3,6 +3,16 @@ use std::process::Command;
 
 pub struct Terminal;
 
+thread_local! {
+    /// The terminal chosen in the config (`behavior.terminal`), if any.
+    static CONFIGURED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Use `terminal` (a command name or path) for commands; empty for automatic.
+pub fn set_configured(terminal: &str) {
+    CONFIGURED.with(|slot| *slot.borrow_mut() = terminal.trim().to_string());
+}
+
 impl Terminal {
     /// True when the first word of the query is an executable on `$PATH`.
     /// This is a plain file lookup; nothing is executed.
@@ -38,6 +48,21 @@ impl Terminal {
     }
 
     fn default_terminal() -> Result<String, String> {
+        // 0. The one chosen in the settings.
+        let configured = CONFIGURED.with(|slot| slot.borrow().clone());
+        if !configured.is_empty() {
+            return if utils::has_command(&configured)
+                || utils::is_executable(std::path::Path::new(&configured))
+            {
+                Ok(configured)
+            } else {
+                Err(format!(
+                    "Terminal \"{}\" from the settings was not found",
+                    configured
+                ))
+            };
+        }
+
         // 1. $TERMINAL (user preference)
         if let Ok(term) = std::env::var("TERMINAL") {
             if utils::has_command(&term) {
@@ -142,6 +167,19 @@ mod tests {
         assert_eq!(
             Terminal::terminal_args("tilix", "/bin/bash", "echo 'hi'"),
             vec!["-e", "/bin/bash -c 'echo '\\''hi'\\'''"]
+        );
+    }
+
+    #[test]
+    fn the_configured_terminal_wins() {
+        set_configured("sh");
+        assert_eq!(Terminal::default_terminal().unwrap(), "sh");
+        set_configured("no-such-terminal-xyz");
+        assert!(Terminal::default_terminal().is_err());
+        set_configured("");
+        assert_ne!(
+            Terminal::default_terminal().ok().as_deref(),
+            Some("no-such-terminal-xyz")
         );
     }
 

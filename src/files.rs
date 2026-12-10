@@ -1132,12 +1132,21 @@ mod bench {
         let (config, _) = crate::config::Config::load();
         let started = std::time::Instant::now();
         let index = build_index(&config.files);
-        println!("indexed {} entries in {:.2?}", index.len(), started.elapsed());
+        println!(
+            "indexed {} entries in {:.2?}",
+            index.len(),
+            started.elapsed()
+        );
         let usage = Usage::load();
         for query in ["re", "rea", "readme", "cargo.toml", "zzzz", "png"] {
             let started = std::time::Instant::now();
             let found = search(query, &index, &usage, crate::usage::now(), 50);
-            println!("{:>12}: {:>3} results in {:.2?}", query, found.len(), started.elapsed());
+            println!(
+                "{:>12}: {:>3} results in {:.2?}",
+                query,
+                found.len(),
+                started.elapsed()
+            );
         }
     }
 }

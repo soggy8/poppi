@@ -320,6 +320,7 @@ impl Launcher {
         main_box.append(&footer);
         window.set_child(Some(&main_box));
 
+        crate::terminal::set_configured(&config.borrow().behavior.terminal);
         let loading = std::time::Instant::now();
         let mut state = LauncherState::new(&config.borrow());
         let stores = loading.elapsed();
@@ -584,6 +585,7 @@ impl Launcher {
     }
 
     fn on_config_changed(self: &Rc<Self>) {
+        crate::terminal::set_configured(&self.config.borrow().behavior.terminal);
         let files_cfg = self.config.borrow().files.clone();
         let files_changed = self
             .watched_files_config

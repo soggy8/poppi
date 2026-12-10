@@ -258,7 +258,9 @@ fn reads_like_request(query: &str) -> bool {
     let mut words = query.split_whitespace();
     let first = words.next().unwrap_or("").to_lowercase();
     VERBS.contains(&first.as_str())
-        && !query.contains(['-', '/', '|', '>', '<', '$', '=', '~', '*', '&', ';', '\\', '"', '\''])
+        && !query.contains([
+            '-', '/', '|', '>', '<', '$', '=', '~', '*', '&', ';', '\\', '"', '\'',
+        ])
 }
 
 /// The row for "remind …": the reminder, or how to say when.

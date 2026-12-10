@@ -98,7 +98,10 @@ impl ClipboardHistory {
         let Ok(meta) = std::fs::metadata(path) else {
             return;
         };
-        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        let stamp = (
+            meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            meta.len(),
+        );
         if self.external_seen == Some(stamp) || meta.len() > 16 * 1024 * 1024 {
             return;
         }
@@ -298,7 +301,10 @@ mod tests {
         let mut history = ClipboardHistory::new(10);
         history.push("seen here");
         history.merge_external(&path);
-        assert_eq!(texts(history.search("", 10)), vec!["new", "old", "seen here"]);
+        assert_eq!(
+            texts(history.search("", 10)),
+            vec!["new", "old", "seen here"]
+        );
 
         // Removed here, it stays removed; copied again, it comes back.
         history.remove("old");

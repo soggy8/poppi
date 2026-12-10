@@ -41,7 +41,11 @@ const MAX_PICK_QUERIES: usize = 2000;
 const MAX_PICK_BOOST: f64 = 300.0;
 
 fn normalize_query(query: &str) -> String {
-    query.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 pub fn now() -> u64 {
@@ -144,9 +148,8 @@ impl Usage {
             record.count += 1;
             record.last = now;
             if self.picks.len() > MAX_PICK_QUERIES {
-                let newest = |ids: &HashMap<String, Record>| {
-                    ids.values().map(|r| r.last).max().unwrap_or(0)
-                };
+                let newest =
+                    |ids: &HashMap<String, Record>| ids.values().map(|r| r.last).max().unwrap_or(0);
                 if let Some(oldest) = self
                     .picks
                     .iter()

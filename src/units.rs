@@ -380,7 +380,11 @@ impl Rates {
         let from = self.per_euro(&from_code)?;
         let to = self.per_euro(&to_code)?;
         let value = request.amount / from * to;
-        Some(format!("{} {}", format_money(value), to_code.to_uppercase()))
+        Some(format!(
+            "{} {}",
+            format_money(value),
+            to_code.to_uppercase()
+        ))
     }
 
     fn cache_path() -> Option<PathBuf> {
@@ -441,7 +445,11 @@ fn format_money(value: f64) -> String {
         }
         grouped.push(digit);
     }
-    let sign = if value < 0.0 && text != "0.00" { "-" } else { "" };
+    let sign = if value < 0.0 && text != "0.00" {
+        "-"
+    } else {
+        ""
+    };
     format!("{}{}.{}", sign, grouped, cents)
 }
 

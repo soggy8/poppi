@@ -639,9 +639,8 @@ impl Setup {
                 match shortcut::disable_autostart_entry(path) {
                     // It has no shortcut any more; end the running one too.
                     Ok(()) if *name == "albert" && utils::has_command("albert") => {
-                        let _ = utils::spawn_detached(
-                            std::process::Command::new("albert").arg("quit"),
-                        );
+                        let _ =
+                            utils::spawn_detached(std::process::Command::new("albert").arg("quit"));
                     }
                     Ok(()) => {}
                     Err(error) => problems.push(format!(
@@ -713,7 +712,11 @@ impl Setup {
             // only in its settings.
             let built_in: Vec<String> = clashes
                 .into_iter()
-                .filter(|clash| !custom.iter().any(|(_, name)| clash.starts_with(name.as_str())))
+                .filter(|clash| {
+                    !custom
+                        .iter()
+                        .any(|(_, name)| clash.starts_with(name.as_str()))
+                })
                 .collect();
             this.shortcut_status.set_text(&if built_in.is_empty() {
                 String::new()
