@@ -261,6 +261,7 @@ impl Launcher {
                 result
             }
             ResultItem::Alias { target, .. } => alias::run(&target, self.launch_context().as_ref()),
+            ResultItem::Website(url) => search::open_url(&url, self.launch_context().as_ref()),
         };
 
         match outcome {

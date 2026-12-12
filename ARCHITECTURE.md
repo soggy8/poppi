@@ -55,6 +55,7 @@ poppi_launcher/
 │   ├── alias.rs            # User-defined aliases
 │   ├── terminal.rs         # Running commands in a terminal emulator
 │   ├── search.rs           # Web search engines
+│   ├── weburl.rs           # Typed web addresses (google.com, localhost:3000)
 │   └── utils.rs            # PATH lookup, clipboard tools, process helpers
 ├── data/                   # Desktop entry and icon
 ├── scripts/                # GNOME shortcut helper, UI smoke test

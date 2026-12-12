@@ -30,6 +30,7 @@ fn kind(item: &ResultItem) -> &'static str {
         ResultItem::File(_) => "file",
         ResultItem::ContentMatch(_) => "grep",
         ResultItem::Alias { .. } => "alias",
+        ResultItem::Website(_) => "website",
         ResultItem::ScriptRun { .. } => "script",
         ResultItem::ScriptOutput(_) => "script-item",
         ResultItem::ItemAction { .. } => "action",

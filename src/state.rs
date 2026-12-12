@@ -134,6 +134,9 @@ pub enum ResultItem {
         name: String,
         target: AliasTarget,
     },
+    /// A typed web address (`google.com`, `localhost:3000`), with its
+    /// scheme; Enter opens it in the default browser.
+    Website(String),
     /// An executable action script from `~/.config/poppi_launcher/scripts/`.
     ScriptRun {
         script: Script,
@@ -1071,6 +1074,18 @@ impl LauncherState {
                         .unwrap_or(items.len());
                     items.splice(at..at, files);
                 }
+                // "google.com", "localhost:3000": open it in the browser.
+                if let Some(web) = crate::weburl::detect(&query) {
+                    let at = if web.sure {
+                        0
+                    } else {
+                        items
+                            .iter()
+                            .position(|item| matches!(item, ResultItem::Search { .. }))
+                            .unwrap_or(items.len())
+                    };
+                    items.insert(at, ResultItem::Website(web.url));
+                }
                 self.highlight = query;
                 (Mode::Apps, items)
             }
@@ -1495,11 +1510,66 @@ mod tests {
                     ResultItem::App(app) => format!("app {}", app.name),
                     ResultItem::Ask { .. } => "ask".to_string(),
                     ResultItem::Rewrite { .. } => "rewrite".to_string(),
+                    ResultItem::Website(url) => format!("web {}", url),
                     ResultItem::Extra(extra) => format!("{} [{}]", extra.title(), extra.subtitle()),
                     other => format!("{:?}", std::mem::discriminant(other)),
                 })
                 .collect();
             println!("{:28} {:?} {}", q, s.mode, shown.join(" ; "));
+        }
+    }
+
+    #[test]
+    fn typed_web_addresses_offer_to_open_them() {
+        let mut s = state();
+        let config = Config::default();
+        for (query, url) in [
+            ("google.com", "https://google.com"),
+            ("github.com/foo", "https://github.com/foo"),
+            ("https://example.org/a?b=1", "https://example.org/a?b=1"),
+            ("localhost:3000", "http://localhost:3000"),
+        ] {
+            s.update(query, &config);
+            assert_eq!(s.mode, Mode::Apps, "{}", query);
+            assert!(
+                matches!(&s.results[0], ResultItem::Website(u) if u == url),
+                "{}: {:?}",
+                query,
+                s.results.first().map(std::mem::discriminant)
+            );
+        }
+
+        // An ending that is also a file extension: offered, after the
+        // other matches and before the web searches.
+        s.update("main.rs", &config);
+        let web = s
+            .results
+            .iter()
+            .position(|r| matches!(r, ResultItem::Website(_)))
+            .unwrap();
+        let search = s
+            .results
+            .iter()
+            .position(|r| matches!(r, ResultItem::Search { .. }))
+            .unwrap();
+        assert_eq!(web + 1, search);
+
+        for query in [
+            "node.js",
+            "1.5",
+            "2.5km to m",
+            "python3 -m http.server",
+            "v1.2.3",
+            "firefox",
+        ] {
+            s.update(query, &config);
+            assert!(
+                !s.results
+                    .iter()
+                    .any(|r| matches!(r, ResultItem::Website(_))),
+                "{}",
+                query
+            );
         }
     }
 

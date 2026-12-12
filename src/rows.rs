@@ -518,6 +518,11 @@ impl RowSlot {
                 let sub = format!("Alias {}", name);
                 self.apply_subtitle(Some(&sub), context.max_chars);
             }
+            ResultItem::Website(url) => {
+                self.apply_icon(IconSpec::Symbolic("web-browser-symbolic"));
+                self.apply_title(url, context, false, false, false);
+                self.apply_subtitle(Some("Open in browser"), context.max_chars);
+            }
             ResultItem::ScriptRun { script, args } => {
                 self.apply_icon(IconSpec::Symbolic(&script.icon));
                 let title = if args.is_empty() {
@@ -1114,6 +1119,7 @@ pub fn hints(
                 ..
             } => vec![("↵", "Open")],
             ResultItem::Alias { .. } => vec![("↵", "Run")],
+            ResultItem::Website(_) => vec![("↵", "Open")],
             ResultItem::History(_) => vec![("↵", "Recall")],
             ResultItem::ClearHistory => vec![("↵", "Clear")],
             ResultItem::System(action) => vec![("↵", action.name())],

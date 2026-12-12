@@ -147,6 +147,7 @@ The chip on the right of the search bar names the mode your text is in, and the 
    - One typo is forgiven when nothing else matches: `fiels` finds Files, `dsicord` Discord.
    - On GNOME, Settings pages are found too: `bluetooth`, `wifi`, `sound`, `displays`, `dark` (Appearance). They come after apps with a similar name.
    - If nothing matches, web searches are offered.
+   - A web address opens in your browser: `github.com/soggy8`, `https://docs.rs/gtk4`, `localhost:3000`. Endings that are also file extensions (`main.rs`, `notes.md`) are offered after the apps and files.
 
 2. **Files**: `f report`, `file annual report`
    - Searches file and folder names under the configured roots (your home directory by default), skipping `.gitignore`-matched clutter by default. Recently modified files and ones you opened from here rank higher. The index is built in parallel on a worker thread, watched for directory changes, and refreshed in the background.
