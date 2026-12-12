@@ -225,7 +225,9 @@ refreshes an open launcher. Installed desktop applications are watched via
   data URL. Command backends refuse pictures with a clear message.
 - Screen questions (`screen::wanted`: "my screen", "on screen", "see the
   screen"…) make the window transparent, ask the screenshot portal
-  (non-interactive; GNOME allows it for host apps without a dialog), cut out
+  (`Screenshot(s parent_window, a{sv} options)`, non-interactive; GNOME
+  allows it for host apps without a dialog; without the portal grim,
+  gnome-screenshot, spectacle or scrot, whichever works), cut out
   the previous window's frame (`desktop::previous_window`, the topmost other
   window in window-calls' stacking order), scale it to 1568 px at most and
   encode it as JPEG. The portal's file in ~/Pictures is deleted at once.
