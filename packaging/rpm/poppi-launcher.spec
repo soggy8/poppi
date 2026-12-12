@@ -2,11 +2,11 @@
 # it downloads crates during the build, so it needs network access
 # (in COPR: enable "Enable internet access during builds").
 #
-#   git archive --prefix=poppi-launcher-0.9.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.9.0.tar.gz HEAD
+#   git archive --prefix=poppi-launcher-0.10.0/ -o ~/rpmbuild/SOURCES/poppi-launcher-0.10.0.tar.gz HEAD
 #   rpmbuild -bb packaging/rpm/poppi-launcher.spec
 
 Name:           poppi-launcher
-Version:        0.9.0
+Version:        0.10.0
 Release:        1%{?dist}
 Summary:        Fast application launcher for GNOME
 
@@ -51,6 +51,15 @@ install -Dm644 data/com.poppi.launcher.svg %{buildroot}%{_datadir}/icons/hicolor
 %{_datadir}/icons/hicolor/scalable/apps/com.poppi.launcher.svg
 
 %changelog
+* Sat Dec 12 2026 andrej - 0.10.0-1
+- With text selected, "fix", "shorter", "translate to german" and the
+  like rewrite it and paste it back over the selection (GNOME too)
+- "What's on my screen?" sends a picture of the window you were in to
+  models that take pictures; Poppi itself is not in it
+- Typed web addresses (github.com/foo, localhost:3000) open in the browser
+- Option to always open on the primary screen (GNOME)
+- In the centred layout the list eases to its new height, and waits a
+  moment before shrinking while you type
 * Thu Dec 10 2026 andrej - 0.9.0-1
 - Option to open on just the search bar, in the middle of the screen,
   growing up and down as results appear (show_most_used = false)
