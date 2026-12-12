@@ -43,6 +43,10 @@ poppi_launcher/
 │   ├── wake.rs             # Voice activity detection, "Poppi" wake word listener
 │   ├── actions.rs          # [[action: arg]] markers the AI proposes, its prompt
 │   ├── context.rs          # Selected text / clipboard sent with "explain this"
+│   ├── rewrite.rs          # "fix", "shorter", "translate to german": rewrites of the selection
+│   ├── screen.rs           # Picture of the screen for "what's on my screen?" (portal)
+│   ├── desktop.rs          # GNOME: primary screen, window positions (window-calls)
+│   ├── paste.rs            # Virtual keyboard (uinput) pressing Ctrl+V in other apps
 │   ├── reminders.rs        # Reminder time parsing and store, notes file
 │   ├── setup.rs            # First-run setup: AI service and key, shortcut, voice
 │   ├── shortcut.rs         # GNOME custom shortcut and clash detection, autostart
@@ -216,6 +220,22 @@ refreshes an open launcher. Installed desktop applications are watched via
 - `Session::cancel` (`Esc` or `Ctrl+C`) stops an in-flight turn without closing
   the launcher and swaps the event channel so no stale deltas leak; follow-up
   turns reuse or seamlessly restart the session.
+- Pictures: `ai::Picture` (a JPEG) rides on a `Message`; `claude_cli` and the
+  Anthropic API get an `image` block, OpenAI-compatible APIs an `image_url`
+  data URL. Command backends refuse pictures with a clear message.
+- Screen questions (`screen::wanted`: "my screen", "on screen", "see the
+  screen"…) make the window transparent, ask the screenshot portal
+  (non-interactive; GNOME allows it for host apps without a dialog), cut out
+  the previous window's frame (`desktop::previous_window`, the topmost other
+  window in window-calls' stacking order), scale it to 1568 px at most and
+  encode it as JPEG. The portal's file in ~/Pictures is deleted at once.
+  `POPPI_SCREENSHOT_FILE` stands in for the portal in UI tests.
+- Rewrites (`rewrite::parse`) are offered first when text is selected and the
+  query is a rewrite verb. The turn carries `replaces`; Enter on its answer
+  cleans it (`rewrite::clean`: no fences or quotes the original lacked, the
+  original's surrounding whitespace) and pastes it over the selection via
+  `paste`: clipboard, hide, then the virtual keyboard presses Ctrl+V (Ctrl+
+  Shift+V in terminals, from the previous window's class).
 - `markdown::blocks` splits answers into Pango prose blocks (validated with
   `pango::parse_markup`) and raw fenced code blocks rendered in `.chat-code`
   containers with inline copy buttons and `Ctrl+Shift+C` support. `TranscriptView`
@@ -243,7 +263,24 @@ refreshes an open launcher. Installed desktop applications are watched via
 ### Emoji (`emoji_picker.rs`)
 - Data from the `emojis` crate, built lazily for the configured skin tone.
 - Insertion happens after the launcher is dismissed: `xdotool` on X11,
-  `wtype`/`ydotool` on Wayland, clipboard as the fallback.
+  `wtype`/`ydotool` on Wayland; elsewhere (GNOME) clipboard plus Ctrl+V from
+  `paste`, and a notification if no key can be pressed.
+
+### Pasting into other apps (`paste.rs`)
+- GNOME offers no way to type into another app. `/dev/uinput` (tagged
+  `uaccess` by systemd, so the logged-in user may open it) makes a virtual
+  keyboard that presses Ctrl+V. It must report the ordinary keys or udev does
+  not call it a keyboard, and the compositor only opens it after udev rules
+  have run (over a second with input-remapper installed), so it is made once
+  per process, when the launcher first shows, and kept. `ui-test` builds
+  never make one: it would type into the real desktop.
+
+### Primary screen (`desktop.rs`)
+- With `primary_screen = true` the window is mapped invisible, found through
+  window-calls (`List`, by pid and title), and moved (`Move`) to the primary
+  screen (Mutter's `DisplayConfig.GetCurrentState`) at the same offset from
+  the centre, before it fades in. Wayland gives apps no other way to choose a
+  screen.
 
 ### Styling (`style.rs`, `style.css`)
 - One display-wide `CssProvider`; launcher rules are scoped to
@@ -316,6 +353,7 @@ same keys) and writes an XDG autostart entry.
 
 - `gtk4` (0.9), with `glib`, `gio` and `gdk` used through its re-exports
 - `fuzzy-matcher`, `emojis`, `serde`, `serde_json`, `toml`, `dirs`, `urlencoding`
+- `memchr` (file name scan), `libc` (uinput ioctls)
 
 ## Future Enhancements
 

@@ -15,6 +15,44 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
+/// Time for the invisible launcher to leave the screen before the picture.
+const CAPTURE_DELAY: Duration = Duration::from_millis(120);
+
+/// A question as shown and as sent.
+struct Asking {
+    question: String,
+    prompt: String,
+    model: String,
+    context: Option<String>,
+    picture: Option<ai::Picture>,
+    replaces: bool,
+}
+
+impl Asking {
+    fn new(question: String, prompt: String, model: String) -> Self {
+        Self {
+            question,
+            prompt,
+            model,
+            context: None,
+            picture: None,
+            replaces: false,
+        }
+    }
+
+    /// The answer will replace the selection (`original`, on the first
+    /// question; follow-ups refer back to it).
+    fn replacing(mut self, original: Option<String>) -> Self {
+        self.replaces = true;
+        self.context = original;
+        self
+    }
+
+    fn with_picture(mut self, picture: ai::Picture) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+}
 
 impl Launcher {
     /// Get the model about to be asked ready. Errors surface when asking.
@@ -26,7 +64,9 @@ impl Launcher {
                 return;
             }
             state.results.iter().find_map(|item| match item {
-                ResultItem::Ask { model, .. } => Some(model.clone()),
+                ResultItem::Ask { model, .. } | ResultItem::Rewrite { model, .. } => {
+                    Some(model.clone())
+                }
                 _ => None,
             })
         };
@@ -131,13 +171,30 @@ impl Launcher {
 
     /// Send a question (the first, or a follow-up) and stream the answer.
     pub(super) fn ask(self: &Rc<Self>, question: String, model: String) {
-        if self.state.borrow().chat_busy() {
+        if self.state.borrow().chat_busy() || self.capturing.get() {
             // One answer at a time; the footer says it is still answering.
             return;
         }
-
-        let history = state::chat_history(&self.state.borrow().chat);
-        let label = providers::label(&self.config.borrow().ai, &model);
+        let rewriting = self.state.borrow().chat.first().is_some_and(|t| t.replaces);
+        if rewriting {
+            // "even shorter": another version of the same text.
+            let prompt = crate::rewrite::follow_up(&question);
+            return self.send_turn(Asking::new(question, prompt, model).replacing(None));
+        }
+        if crate::screen::wanted(&question) {
+            let this = self.clone();
+            self.capture_screen(move |picture| {
+                let asking = Asking::new(question.clone(), question, model);
+                match picture {
+                    Ok(picture) => this.send_turn(asking.with_picture(picture)),
+                    Err(error) => this.fail_turn(
+                        asking,
+                        format!("Could not take a picture of the screen: {}.", error),
+                    ),
+                }
+            });
+            return;
+        }
         // "explain this": the selected text goes along, as the row said.
         let context = self
             .state
@@ -145,12 +202,76 @@ impl Launcher {
             .context_for(&question)
             .map(|(_, text)| text);
         let prompt = crate::context::attach(&question, context.as_deref());
-        let sent = self.ensure_session(&model).and_then(|()| {
+        let mut asking = Asking::new(question, prompt, model);
+        asking.context = context;
+        self.send_turn(asking);
+    }
+
+    /// Rewrite the selected text; Enter on the answer pastes it over the
+    /// selection.
+    pub(super) fn rewrite(self: &Rc<Self>, rewrite: crate::rewrite::Rewrite, model: String) {
+        if self.state.borrow().chat_busy() || self.capturing.get() {
+            return;
+        }
+        let Some(selection) = self
+            .state
+            .borrow()
+            .rewritable_selection()
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let prompt = crate::rewrite::prompt(&rewrite, &selection);
+        self.send_turn(Asking::new(rewrite.title, prompt, model).replacing(Some(selection)));
+    }
+
+    /// Make the launcher invisible, take a picture of what is below it and
+    /// show it again.
+    fn capture_screen(self: &Rc<Self>, done: impl FnOnce(Result<ai::Picture, String>) + 'static) {
+        self.capturing.set(true);
+        self.window.set_opacity(0.0);
+        let this = self.clone();
+        // Long enough for an invisible frame to reach the screen.
+        glib::timeout_add_local_once(CAPTURE_DELAY, move || {
+            let display = WidgetExt::display(&this.window);
+            let that = this.clone();
+            crate::screen::capture(&display, move |picture| {
+                that.capturing.set(false);
+                that.window.set_opacity(1.0);
+                // Closed in the meantime: nobody is waiting for an answer.
+                if that.window.is_visible() {
+                    done(picture);
+                }
+            });
+        });
+    }
+
+    /// A question that could not be sent, with why.
+    fn fail_turn(self: &Rc<Self>, asking: Asking, error: String) {
+        let label = providers::label(&self.config.borrow().ai, &asking.model);
+        self.state.borrow_mut().chat.push(Turn {
+            question: asking.question,
+            text: error,
+            status: TurnStatus::Failed,
+            model: asking.model,
+            label,
+            context: asking.context,
+            picture: None,
+            replaces: asking.replaces,
+        });
+        self.after_sending();
+    }
+
+    fn send_turn(self: &Rc<Self>, asking: Asking) {
+        let history = state::chat_history(&self.state.borrow().chat);
+        let label = providers::label(&self.config.borrow().ai, &asking.model);
+        let message = ai::Message::user(&asking.prompt).with_picture(asking.picture.clone());
+        let sent = self.ensure_session(&asking.model).and_then(|()| {
             self.ai
                 .borrow_mut()
                 .as_mut()
                 .ok_or_else(|| "The model is not ready".to_string())?
-                .send(&history, &prompt)
+                .send(&history, &message)
         });
         let (text, status) = match sent {
             Ok(()) => (String::new(), TurnStatus::Thinking),
@@ -164,15 +285,21 @@ impl Launcher {
             let mut state = self.state.borrow_mut();
             state.history.push(&self.entry.text());
             state.chat.push(Turn {
-                question,
+                question: asking.question,
                 text,
                 status,
-                model,
+                model: asking.model,
                 label,
-                context,
+                context: asking.context,
+                picture: asking.picture,
+                replaces: asking.replaces,
             });
         }
+        self.after_sending();
+        self.start_polling();
+    }
 
+    fn after_sending(self: &Rc<Self>) {
         self.chat_follow.set(true);
         if self.entry.text().is_empty() {
             self.refresh();
@@ -180,7 +307,6 @@ impl Launcher {
             // Clear the bar for the follow-up; emits `changed`, which refreshes.
             self.entry.set_text("");
         }
-        self.start_polling();
     }
 
     fn start_polling(self: &Rc<Self>) {

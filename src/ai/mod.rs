@@ -50,10 +50,47 @@ impl Role {
     }
 }
 
+/// A JPEG sent along with a question (a picture of the screen).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub jpeg: Arc<Vec<u8>>,
+}
+
+impl Picture {
+    pub const MEDIA_TYPE: &'static str = "image/jpeg";
+
+    pub fn base64(&self) -> String {
+        base64(&self.jpeg)
+    }
+}
+
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    pub picture: Option<Picture>,
 }
 
 impl Message {
@@ -61,6 +98,7 @@ impl Message {
         Self {
             role: Role::User,
             content: content.to_string(),
+            picture: None,
         }
     }
 
@@ -68,8 +106,19 @@ impl Message {
         Self {
             role: Role::Assistant,
             content: content.to_string(),
+            picture: None,
         }
     }
+
+    pub fn with_picture(mut self, picture: Option<Picture>) -> Self {
+        self.picture = picture;
+        self
+    }
+}
+
+/// Whether a backend of this kind can be sent pictures.
+pub fn sees_pictures(kind: Kind) -> bool {
+    matches!(kind, Kind::ClaudeCli | Kind::OpenAi | Kind::Anthropic)
 }
 
 /// The earlier turns written out, for backends that take a single prompt.
@@ -350,7 +399,13 @@ impl Session {
     }
 
     /// Ask `question`; `history` is the conversation so far (finished turns).
-    pub fn send(&mut self, history: &[Message], question: &str) -> Result<(), String> {
+    pub fn send(&mut self, history: &[Message], question: &Message) -> Result<(), String> {
+        if question.picture.is_some() && !sees_pictures(self.model.kind) {
+            return Err(format!(
+                "{} can't be sent pictures. Ask a Claude or API model instead.",
+                self.model.provider_name
+            ));
+        }
         if self.model.kind == Kind::ClaudeCli && self.claude.is_none() {
             self.warm_up()?;
         }
@@ -358,11 +413,11 @@ impl Session {
             // A process started mid-conversation (switched model, or restarted
             // after stopping an answer) gets the earlier turns written out once.
             let text = if self.claude_fresh {
-                with_context(history, question)
+                with_context(history, &question.content)
             } else {
-                question.to_string()
+                question.content.clone()
             };
-            process.send(&text)?;
+            process.send(&text, question.picture.as_ref())?;
             self.claude_fresh = false;
             return Ok(());
         }
@@ -372,11 +427,11 @@ impl Session {
         self.requests.push(slot.clone());
         let model = self.model.clone();
         let history = history.to_vec();
-        let question = question.to_string();
+        let question = question.clone();
         let prepare = move || match model.kind {
             Kind::OpenAi | Kind::Anthropic => http::job(&model, &history, &question),
             Kind::GeminiCli | Kind::Codex | Kind::Command => {
-                command::job(&model, &history, &question)
+                command::job(&model, &history, &question.content)
             }
             Kind::ClaudeCli => Err("Claude is not running".to_string()),
         };
@@ -401,6 +456,16 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
+    }
 
     #[test]
     fn prompts_carry_the_conversation() {
@@ -525,13 +590,13 @@ mod tests {
 
         let mut session = Session::start(resolved).unwrap();
         let first = "My favourite number is 41. Reply with just: ok";
-        session.send(&[], first).unwrap();
+        session.send(&[], &Message::user(first)).unwrap();
         let reply = answer(&session);
         let history = [Message::user(first), Message::assistant(&reply)];
         session
             .send(
                 &history,
-                "What is my favourite number plus one? Reply with the number only.",
+                &Message::user("What is my favourite number plus one? Reply with the number only."),
             )
             .unwrap();
         println!("second: {}", answer(&session));
@@ -572,12 +637,12 @@ mod tests {
         let resolved = providers::resolve_entry("cmd", &entry, "").unwrap();
         let mut session = Session::start(resolved).unwrap();
 
-        session.send(&[], "stop-me").unwrap();
+        session.send(&[], &Message::user("stop-me")).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
         session.cancel();
         assert!(session.poll().is_empty());
 
-        session.send(&[], "next").unwrap();
+        session.send(&[], &Message::user("next")).unwrap();
         let started = std::time::Instant::now();
         let mut done = None;
         while started.elapsed().as_secs() < 5 {

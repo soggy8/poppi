@@ -27,7 +27,8 @@ Spotlight's speed, Albert's power-user features and a voice assistant in one bar
 - **🤖 An AI that does things**: end a question with `?`, or just say what you want ("open my downloads folder"). Answers stream in the bar, and anything the AI offers to do (open an app, a file or a site, find files, switch windows, search the web, run a command, set a reminder) appears as a row you run with Enter
 - **🆓 Free by default**: uses [Groq](https://console.groq.com)'s free plan out of the box (about 1,000 questions a day, no credit card); the first-run setup explains it and links to the free key. Or OpenRouter's free models, the Gemini API, Ollama on your own computer, or your Claude Code subscription
 - **🎙️ Voice**: Ctrl+D dictates into the bar with live transcription. Optionally, say **"Poppi, open Firefox"** to do things hands-free. Speech is recognized on your computer by whisper.cpp
-- **📝 "Explain this"**: ask about the text you have selected in any app, or what is on your clipboard
+- **📝 "Explain this", "fix"**: ask about the text you have selected in any app, or have it fixed, shortened or translated and pasted back over the selection with Enter
+- **🖥️ "What's on my screen?"**: ask about the window you were in; a picture of it goes to the AI, only with such a question
 - **⏰ Reminders and notes**: `remind me in 10 minutes to check the oven`, `remind at 15:30 call Ana`, `note buy milk`
 - **🔢 Calculator and conversions**: `2+2`, `sqrt(16)`, `5 km in miles`, `20 usd in eur`, `3pm est in cet`, `#4a9eff`
 - **😀 Emoji, 📋 clipboard history, ⏻ system actions, 💻 terminal commands, 🌐 web search, 🔗 aliases, 🕘 history and 🧩 script extensions**
@@ -64,7 +65,7 @@ sudo pacman -S gtk4
 | Voice dictation (Ctrl+D) | `pw-record` (PipeWire) or `arecord`, plus [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` | same |
 | Window switcher | [window-calls](https://github.com/ickyicky/window-calls) GNOME extension | `wmctrl` (plus `xprop`) or `xdotool` |
 
-On GNOME Wayland no tool can type into another window, so emojis are copied to the clipboard instead; paste with Ctrl+V.
+On GNOME Wayland no tool can type into another window. There Poppi puts the emoji (or a rewritten text) on the clipboard and presses Ctrl+V with a virtual keyboard (`/dev/uinput`, which systemd gives the logged-in user); without it, paste with Ctrl+V yourself.
 
 ### Build and install
 
@@ -243,6 +244,10 @@ Press Enter to send it. The answer streams in place inside the launcher, with pr
 
 **About a text.** Select text in any app, open Poppi and ask about "this": `explain this?`, `translate the selected text to German`, `summarize my clipboard`. The text is sent along only when your question refers to it, and the row says so before you press Enter.
 
+**Rewriting a text.** Select text in any app, open Poppi and type what to do with it: `fix` (spelling and grammar), `shorter`, `longer`, `formal`, `casual`, `improve`, `translate` (into English) or `translate to german`, or anything after `make it` / `rewrite` (`make it a bullet list`, `rewrite as a tweet`). Enter sends it to your default model; Enter again pastes the new version over the selection (Ctrl+Enter copies it instead). Follow-ups such as `even shorter` refine it.
+
+**About the screen.** Ask about "my screen" or what is "on screen": `what's this error on my screen?`, `summarize what's on screen`. On Enter Poppi steps aside, takes a picture of the window you were in (the whole desktop if it can't tell which) and sends it with the question; the row says so first, and a small copy shows in the conversation. Nothing is saved. Needs a model that takes pictures: Claude (CLI or API) or an OpenAI-compatible API model with vision.
+
 After the first answer you are in a conversation: whatever you type next is a follow-up (with or without `?`), and you can switch models mid-conversation by starting a turn with another model's name (e.g. `opus refine that`). Up/Down scroll, `Escape` or `Ctrl+C` stops a streaming answer without closing, Enter on an empty bar copies the latest answer, Backspace on an empty bar goes back to normal search, and closing the launcher ends the conversation.
 
 **Providers.** The setup configures the default; more models can be added in `settings` → **AI models** or under `[ai.models.<name>]`:
@@ -262,7 +267,7 @@ After the first answer you are in a conversation: whatever you type next is a fo
 
 What leaves your computer, and when:
 
-- **Questions to the AI** go to the service you chose (Groq by default) over its API, with the earlier turns of the conversation and, if your question asks about it, your selected text or clipboard. Pick Ollama in the setup to keep everything local.
+- **Questions to the AI** go to the service you chose (Groq by default) over its API, with the earlier turns of the conversation and, if your question asks about it, your selected text, your clipboard or a picture of the window you were in. Pick Ollama in the setup to keep everything local.
 - **Speech** never leaves: dictation and the wake word use whisper.cpp on your computer. Audio is held in memory and dropped once transcribed.
 - **Exchange rates** for currency conversion are downloaded from frankfurter.dev (turn off with `currency = false`).
 - **Nothing else**: no telemetry, no accounts. API keys are kept in the GNOME keyring.
@@ -287,6 +292,7 @@ width = 640                   # px; height follows the results
 close_on_focus_loss = true
 keep_last_query = false       # open with the last search, selected (as Albert does)
 show_most_used = true         # list most-used apps before typing; false: just the bar, centred, growing up and down as results come
+primary_screen = false        # always open on the primary screen (GNOME, needs the window-calls extension); false: the screen in use
 stay_resident = true          # keep running in the background for instant startup
 max_results = 5               # rows visible at once; longer lists scroll
 history_size = 50             # remembered queries, 0 = off

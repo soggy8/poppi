@@ -162,6 +162,8 @@ struct Launcher {
     /// The model session for the current conversation, if started.
     ai: RefCell<Option<ai::Session>>,
     ai_polling: Cell<bool>,
+    /// A picture of the screen is being taken (the window is invisible).
+    capturing: Cell<bool>,
     /// Keep the newest part of the conversation in view as it grows.
     chat_follow: Cell<bool>,
     dictation: RefCell<dictation::Dictation>,
@@ -391,6 +393,7 @@ impl Launcher {
             placing: Cell::new(false),
             ai: RefCell::new(None),
             ai_polling: Cell::new(false),
+            capturing: Cell::new(false),
             chat_follow: Cell::new(false),
             dictation: RefCell::new(dictation::Dictation::default()),
             wake: RefCell::new(None),
@@ -609,7 +612,8 @@ impl Launcher {
                 return;
             }
             let enabled = this.config.borrow().behavior.close_on_focus_loss;
-            if enabled && window.is_visible() {
+            // A permission dialog for the screenshot may take focus.
+            if enabled && window.is_visible() && !this.capturing.get() {
                 this.dismiss();
             }
         });
@@ -771,6 +775,8 @@ impl Launcher {
     }
 
     pub(super) fn show(self: &Rc<Self>) {
+        // Ready to paste rewrites and emoji into other apps (made once).
+        crate::paste::prepare();
         self.end_conversation();
         self.cancel_dictation();
         self.hands_free.set(false);
@@ -801,7 +807,11 @@ impl Launcher {
             // Typing replaces the old search.
             self.entry.select_region(0, -1);
         }
-        self.fade_in();
+        if self.config.borrow().behavior.primary_screen && !cfg!(feature = "layer-shell") {
+            self.move_to_primary_then_fade_in();
+        } else {
+            self.fade_in();
+        }
         if trace_enabled() {
             self.trace_paints();
             let presented = presenting.elapsed();
@@ -836,6 +846,32 @@ impl Launcher {
 
         #[cfg(feature = "ui-test")]
         smoke::run(self);
+    }
+
+    /// GNOME opens windows on the screen in use. Once ours is mapped (still
+    /// invisible), move it to the primary screen, then fade it in there.
+    fn move_to_primary_then_fade_in(self: &Rc<Self>) {
+        const LAST_TRY: u32 = 8;
+        let frames = Cell::new(0u32);
+        let weak = Rc::downgrade(self);
+        self.window.add_tick_callback(move |window, _| {
+            frames.set(frames.get() + 1);
+            // The first frame maps the window; only then can it be found.
+            if frames.get() < 2 {
+                return glib::ControlFlow::Continue;
+            }
+            let Some(this) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let display = WidgetExt::display(window);
+            let title = window.title().unwrap_or_default();
+            let moved = crate::desktop::move_to_primary(&display, &title);
+            if !moved && frames.get() < LAST_TRY && !crate::desktop::is_listed(&title) {
+                return glib::ControlFlow::Continue;
+            }
+            this.fade_in();
+            glib::ControlFlow::Break
+        });
     }
 
     /// Fade the window in over `FADE_IN`, in step with the frame clock.

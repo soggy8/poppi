@@ -69,6 +69,15 @@ pub fn translation_target(text: &str) -> (&str, &'static str) {
     (text.trim(), "en")
 }
 
+/// A language's lowercase name from its name or code ("de" → "german").
+pub fn language_by_name_or_code(text: &str) -> Option<String> {
+    let text = text.trim().to_lowercase();
+    LANGUAGES
+        .iter()
+        .find(|(name, code)| *name == text || code.eq_ignore_ascii_case(&text))
+        .map(|(name, _)| name.to_string())
+}
+
 pub fn language_name(code: &str) -> String {
     LANGUAGES
         .iter()

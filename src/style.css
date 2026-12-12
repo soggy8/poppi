@@ -212,6 +212,12 @@ window.poppi-launcher {
     font-weight: 600;
 }
 
+.poppi-launcher .chat-picture {
+    border-radius: 6px;
+    border: 1px solid alpha({{text}}, 0.12);
+    margin: 2px 0 4px 0;
+}
+
 .poppi-launcher .chat-model {
     color: {{accent}};
     font-size: 8.5pt;

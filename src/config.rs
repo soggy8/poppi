@@ -64,6 +64,9 @@ pub struct BehaviorConfig {
     /// List the most used apps while the bar is empty. Off: only the bar
     /// shows until something is typed.
     pub show_most_used: bool,
+    /// Open on the primary screen. Off: on the screen in use, wherever
+    /// GNOME puts new windows.
+    pub primary_screen: bool,
     /// Terminal for commands and "Open Terminal Here", e.g. "kitty".
     /// Empty: $TERMINAL, then the desktop's default.
     pub terminal: String,
@@ -213,6 +216,7 @@ impl Default for BehaviorConfig {
             history_size: 50,
             keep_last_query: false,
             show_most_used: true,
+            primary_screen: false,
             terminal: String::new(),
         }
     }

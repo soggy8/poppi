@@ -11,7 +11,7 @@
 //! The process runs with no tools, no MCP servers and no session
 //! persistence: it can only answer in text.
 
-use super::{resolve_command, working_dir, Event};
+use super::{resolve_command, working_dir, Event, Picture};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -26,9 +26,9 @@ pub struct Process {
 
 impl Process {
     /// Put a message to Claude. The answer arrives on the event channel.
-    pub fn send(&mut self, text: &str) -> Result<(), String> {
+    pub fn send(&mut self, text: &str, picture: Option<&Picture>) -> Result<(), String> {
         let stdin = self.stdin.as_mut().ok_or("Claude is not running")?;
-        writeln!(stdin, "{}", user_message(text))
+        writeln!(stdin, "{}", user_message(text, picture))
             .and_then(|()| stdin.flush())
             .map_err(|e| format!("Could not reach Claude: {}", e))
     }
@@ -46,10 +46,24 @@ impl Drop for Process {
 }
 
 /// One user turn in the CLI's `--input-format stream-json` protocol.
-pub fn user_message(question: &str) -> String {
+pub fn user_message(question: &str, picture: Option<&Picture>) -> String {
+    let content = match picture {
+        None => json!(question),
+        Some(picture) => json!([
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": Picture::MEDIA_TYPE,
+                    "data": picture.base64(),
+                }
+            },
+            { "type": "text", "text": question }
+        ]),
+    };
     json!({
         "type": "user",
-        "message": { "role": "user", "content": question }
+        "message": { "role": "user", "content": content }
     })
     .to_string()
 }
@@ -280,12 +294,26 @@ mod tests {
 
     #[test]
     fn questions_are_json_encoded() {
-        let line = user_message("say \"hi\"\nplease --now");
+        let line = user_message("say \"hi\"\nplease --now", None);
         assert!(!line.contains('\n'));
         let value: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(value["type"], "user");
         assert_eq!(value["message"]["role"], "user");
         assert_eq!(value["message"]["content"], "say \"hi\"\nplease --now");
+    }
+
+    #[test]
+    fn pictures_go_before_the_question() {
+        let picture = Picture {
+            jpeg: std::sync::Arc::new(b"foo".to_vec()),
+        };
+        let line = user_message("what is this?", Some(&picture));
+        let value: Value = serde_json::from_str(&line).unwrap();
+        let parts = &value["message"]["content"];
+        assert_eq!(parts[0]["type"], "image");
+        assert_eq!(parts[0]["source"]["data"], "Zm9v");
+        assert_eq!(parts[1]["type"], "text");
+        assert_eq!(parts[1]["text"], "what is this?");
     }
 
     #[test]

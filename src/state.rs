@@ -62,6 +62,11 @@ pub struct Turn {
     /// Text the question was about (the selection or the clipboard),
     /// sent along with it and with every follow-up.
     pub context: Option<String>,
+    /// A picture of the screen sent with the question.
+    pub picture: Option<ai::Picture>,
+    /// The answer is a new version of the selected text (`context`), to
+    /// paste over it.
+    pub replaces: bool,
 }
 
 impl Turn {
@@ -80,7 +85,8 @@ pub fn chat_history(turns: &[Turn]) -> Vec<ai::Message> {
                 ai::Message::user(&crate::context::attach(
                     &turn.question,
                     turn.context.as_deref(),
-                )),
+                ))
+                .with_picture(turn.picture.clone()),
                 ai::Message::assistant(&turn.text),
             ]
         })
@@ -158,6 +164,14 @@ pub enum ResultItem {
         question: String,
         model: String,
         label: String,
+    },
+    /// Rewrite the text selected in another app ("fix", "shorter").
+    Rewrite {
+        rewrite: crate::rewrite::Rewrite,
+        model: String,
+        label: String,
+        /// The selection, shortened to one line.
+        preview: String,
     },
     /// Something the AI proposed that has no row of its own (apps, web
     /// searches, commands and system actions use theirs).
@@ -313,15 +327,43 @@ impl LauncherState {
         Some((source, text)).filter(|(_, t)| !t.trim().is_empty())
     }
 
-    /// An offer to ask, saying when a text will be sent along.
+    /// An offer to ask, saying when a text or a picture of the screen will
+    /// be sent along.
     fn ask_row(&self, config: &Config, question: &str, model: &str) -> ResultItem {
         let mut item = ask_item(config, question, model);
-        if let (ResultItem::Ask { label, .. }, Some((source, _))) =
-            (&mut item, self.context_for(question))
-        {
-            *label = format!("{} · {}", label, source.describe());
+        if let ResultItem::Ask { label, .. } = &mut item {
+            if crate::screen::wanted(question) {
+                *label = format!("{} · with a picture of your screen", label);
+            } else if let Some((source, _)) = self.context_for(question) {
+                *label = format!("{} · {}", label, source.describe());
+            }
         }
         item
+    }
+
+    /// The selected text, if it can be rewritten.
+    pub fn rewritable_selection(&self) -> Option<&str> {
+        self.selection
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .filter(|text| text.chars().count() <= crate::rewrite::MAX_CHARS)
+    }
+
+    /// "fix", "shorter", "translate to german" with text selected: an
+    /// offer to rewrite it.
+    fn rewrite_row(&self, config: &Config, query: &str) -> Option<ResultItem> {
+        if !config.ai.enabled {
+            return None;
+        }
+        let selection = self.rewritable_selection()?;
+        let rewrite = crate::rewrite::parse(query)?;
+        let model = config.ai.default.clone();
+        Some(ResultItem::Rewrite {
+            rewrite,
+            label: providers::label(&config.ai, &model),
+            model,
+            preview: crate::rewrite::preview(selection),
+        })
     }
 }
 
@@ -822,7 +864,7 @@ impl LauncherState {
             return needs;
         }
 
-        let (mode, results) = match query::parse(query, &options) {
+        let (mode, mut results) = match query::parse(query, &options) {
             Intent::Empty if !config.behavior.show_most_used => (Mode::Empty, Vec::new()),
             Intent::Empty => (
                 Mode::Empty,
@@ -1033,6 +1075,12 @@ impl LauncherState {
                 (Mode::Apps, items)
             }
         };
+
+        // With text selected, "fix" or "translate to german" means that text.
+        if let Some(rewrite) = self.rewrite_row(config, query) {
+            results.insert(0, rewrite);
+            needs.ai = true;
+        }
 
         self.mode = mode;
         self.results = results;
@@ -1446,6 +1494,7 @@ mod tests {
                     ResultItem::Search { engine, .. } => format!("search {:?}", engine),
                     ResultItem::App(app) => format!("app {}", app.name),
                     ResultItem::Ask { .. } => "ask".to_string(),
+                    ResultItem::Rewrite { .. } => "rewrite".to_string(),
                     ResultItem::Extra(extra) => format!("{} [{}]", extra.title(), extra.subtitle()),
                     other => format!("{:?}", std::mem::discriminant(other)),
                 })
@@ -2213,6 +2262,8 @@ mod tests {
             model: "groq".into(),
             label: "Groq".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         s.update("", &config);
         assert!(matches!(
@@ -2250,6 +2301,61 @@ mod tests {
         );
         assert_eq!(s.context_for("explain this?").unwrap().1, "fn main() {}");
         assert!(s.context_for("capital of France?").is_none());
+    }
+
+    #[test]
+    fn selected_text_can_be_rewritten() {
+        let mut s = state();
+        let config = Config::default();
+        // Nothing selected: "fix" is just a search.
+        s.update("fix", &config);
+        assert!(!s
+            .results
+            .iter()
+            .any(|r| matches!(r, ResultItem::Rewrite { .. })));
+
+        s.selection = Some("teh cat sat on teh mat\n".into());
+        s.update("fix", &config);
+        assert!(matches!(
+            &s.results[0],
+            ResultItem::Rewrite { rewrite, preview, .. }
+                if rewrite.title == "Fix spelling and grammar"
+                    && preview == "“teh cat sat on teh mat”"
+        ));
+        // Still a translation search too, after the rewrite.
+        s.update("translate to german", &config);
+        assert!(matches!(&s.results[0], ResultItem::Rewrite { rewrite, .. }
+            if rewrite.title == "Translate into German"));
+        assert!(s
+            .results
+            .iter()
+            .any(|r| matches!(r, ResultItem::Search { .. })));
+        // Other words are unaffected.
+        s.update("firefox", &config);
+        assert!(!matches!(
+            &s.results.first(),
+            Some(ResultItem::Rewrite { .. })
+        ));
+
+        let mut off = Config::default();
+        off.ai.enabled = false;
+        s.update("fix", &off);
+        assert!(!matches!(
+            &s.results.first(),
+            Some(ResultItem::Rewrite { .. })
+        ));
+    }
+
+    #[test]
+    fn questions_about_the_screen_say_a_picture_goes_along() {
+        let mut s = state();
+        let config = Config::default();
+        s.update("what's this error on my screen?", &config);
+        assert!(matches!(&s.results[0], ResultItem::Ask { label, .. }
+            if label.ends_with("with a picture of your screen")));
+        s.update("how do I turn off the screen?", &config);
+        assert!(matches!(&s.results[0], ResultItem::Ask { label, .. }
+            if !label.contains("picture")));
     }
 
     #[test]
@@ -2300,6 +2406,8 @@ mod tests {
             model: "sonnet".into(),
             label: "Claude Sonnet".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         assert!(s.chat_busy());
         s.chat[0].status = TurnStatus::Done;
@@ -2350,6 +2458,8 @@ mod tests {
             model: "haiku".into(),
             label: "Claude Haiku".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         assert!(chat_history(&s.chat).is_empty());
         s.reset_session();

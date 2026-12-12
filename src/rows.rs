@@ -587,6 +587,17 @@ impl RowSlot {
                 let sub = format!("Ask {}", label);
                 self.apply_subtitle(Some(&sub), context.max_chars);
             }
+            ResultItem::Rewrite {
+                rewrite,
+                label,
+                preview,
+                ..
+            } => {
+                self.apply_icon(IconSpec::Symbolic("document-edit-symbolic"));
+                self.apply_title(&rewrite.title, context, false, false, false);
+                let sub = format!("{} · selected text {}", label, preview);
+                self.apply_subtitle(Some(&sub), context.max_chars);
+            }
             ResultItem::Info(message) => {
                 self.apply_icon(IconSpec::Symbolic("dialog-information-symbolic"));
                 self.apply_title(message, context, false, true, false);
@@ -708,6 +719,9 @@ fn build_code_block(language: Option<&str>, initial_code: &str) -> RenderedBlock
     }
 }
 
+/// Height of the picture of the screen shown with a question.
+const CHAT_PICTURE_HEIGHT: i32 = 110;
+
 struct TurnView {
     question: String,
     model: String,
@@ -734,6 +748,19 @@ impl TurnView {
         question.set_wrap(true);
         question.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         parent.append(&question);
+        if let Some(picture) = &turn.picture {
+            // What was sent: a small copy of the picture of the screen.
+            let bytes = gtk::glib::Bytes::from(&picture.jpeg[..]);
+            if let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) {
+                let shown = gtk::Picture::for_paintable(&texture);
+                shown.set_can_shrink(true);
+                shown.set_content_fit(gtk::ContentFit::Contain);
+                shown.set_halign(gtk::Align::Start);
+                shown.set_size_request(-1, CHAT_PICTURE_HEIGHT);
+                shown.add_css_class("chat-picture");
+                parent.append(&shown);
+            }
+        }
 
         let answer_box = GtkBox::new(gtk::Orientation::Vertical, 6);
         answer_box.set_visible(false);
@@ -1022,6 +1049,15 @@ fn latest_done_has_code(turns: &[Turn]) -> bool {
         .is_some()
 }
 
+/// The latest answer is a new version of the selected text.
+pub fn latest_done_replaces(turns: &[Turn]) -> bool {
+    turns
+        .iter()
+        .rev()
+        .find(|turn| turn.is_finished())
+        .is_some_and(|turn| turn.status == TurnStatus::Done && turn.replaces)
+}
+
 /// Key hints for the footer: what the keys do for the selected item.
 pub fn hints(
     item: Option<&ResultItem>,
@@ -1084,9 +1120,17 @@ pub fn hints(
             ResultItem::Extra(extra) => vec![("↵", extra.verb())],
             ResultItem::Confirm(_) => vec![("↵", "Confirm")],
             ResultItem::Ask { .. } => vec![("↵", "Ask")],
+            ResultItem::Rewrite { .. } => vec![("↵", "Rewrite")],
             ResultItem::Transcript { turns } if chat_busy => {
                 let _ = turns;
                 vec![("↑↓", "Scroll")]
+            }
+            ResultItem::Transcript { turns } if latest_done_replaces(turns) => {
+                vec![
+                    ("↵", "Paste over selection"),
+                    ("Ctrl+↵", "Copy"),
+                    ("↑↓", "Scroll"),
+                ]
             }
             ResultItem::Transcript { turns } if latest_done_has_code(turns) => {
                 vec![
@@ -1186,6 +1230,8 @@ mod tests {
                 model: "haiku".into(),
                 label: "Claude Haiku".into(),
                 context: None,
+                picture: None,
+                replaces: false,
             }],
         };
         assert_eq!(
@@ -1201,6 +1247,8 @@ mod tests {
                 model: "haiku".into(),
                 label: "Claude Haiku".into(),
                 context: None,
+                picture: None,
+                replaces: false,
             }],
         };
         assert!(hints(Some(&with_code), false, true, false, false)

@@ -294,6 +294,11 @@ impl SettingsWindow {
             "Show most-used apps before typing",
             current.behavior.show_most_used,
         );
+        let primary_screen = check(
+            &main_box,
+            "Always open on the primary screen",
+            current.behavior.primary_screen,
+        );
         let terminal = Entry::new();
         terminal.set_text(&current.behavior.terminal);
         terminal.set_placeholder_text(Some("Automatic"));
@@ -543,6 +548,7 @@ impl SettingsWindow {
                 config.behavior.stay_resident = resident.is_active();
                 config.behavior.keep_last_query = keep_query.is_active();
                 config.behavior.show_most_used = most_used.is_active();
+                config.behavior.primary_screen = primary_screen.is_active();
                 config.behavior.terminal = terminal.text().trim().to_string();
                 config.search.default_engine = Engine::ALL
                     .get(default_engine.selected() as usize)
