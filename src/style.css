@@ -20,6 +20,13 @@ window.poppi-launcher {
     border: none;
 }
 
+/* While the screen is pictured the card is not drawn; this all but clear
+   fill (one step of 255) keeps a frame to draw, so the compositor stops
+   showing the old one with the card. See capture_screen in ui/chat.rs. */
+window.poppi-launcher.capturing {
+    background-color: rgba(0, 0, 0, 0.004);
+}
+
 /* The card floats inside a transparent window; the margin is where its
    shadow is drawn. Keep in sync with CARD_MARGIN_* in ui/mod.rs. */
 .poppi-launcher .launcher-box {

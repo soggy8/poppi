@@ -11,12 +11,20 @@ use crate::markdown;
 use crate::state::{self, ResultItem, Turn, TurnStatus};
 use gtk::glib;
 use gtk::prelude::*;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
-/// Time for the invisible launcher to leave the screen before the picture.
-const CAPTURE_DELAY: Duration = Duration::from_millis(120);
+/// Frames drawn without the card before the picture is taken.
+const CAPTURE_FRAMES: u32 = 3;
+/// After those frames, time for the compositor to repaint without it.
+const CAPTURE_SETTLE: Duration = Duration::from_millis(30);
+/// The longest wait when frames don't come.
+const CAPTURE_DELAY: Duration = Duration::from_millis(250);
+
+/// Who is waiting for the picture of the screen.
+type PictureDone = Box<dyn FnOnce(Result<ai::Picture, String>)>;
 
 /// A question as shown and as sent.
 struct Asking {
@@ -184,6 +192,11 @@ impl Launcher {
         if crate::screen::wanted(&question) {
             let this = self.clone();
             self.capture_screen(move |picture| {
+                // Test runs can keep the picture to check what it shows.
+                #[cfg(feature = "ui-test")]
+                if let (Ok(path), Ok(picture)) = (std::env::var("POPPI_UI_PICTURE"), &picture) {
+                    let _ = std::fs::write(path, &*picture.jpeg);
+                }
                 let asking = Asking::new(question.clone(), question, model);
                 match picture {
                     Ok(picture) => this.send_turn(asking.with_picture(picture)),
@@ -227,23 +240,65 @@ impl Launcher {
 
     /// Make the launcher invisible, take a picture of what is below it and
     /// show it again.
+    ///
+    /// The card (the window's only visible part) is made transparent rather
+    /// than the window hidden, which would lose its focus and place and
+    /// catch GNOME's closing animation in the picture. With nothing left to
+    /// draw (card or window at opacity 0) GTK sends no new frame at all and
+    /// the compositor keeps showing the old one, card and all: that is why
+    /// Poppi used to be in the picture. The `capturing` style gives the
+    /// window an invisible fill to draw instead, and the picture is taken
+    /// once frames without the card have been drawn.
     fn capture_screen(self: &Rc<Self>, done: impl FnOnce(Result<ai::Picture, String>) + 'static) {
         self.capturing.set(true);
-        self.window.set_opacity(0.0);
-        let this = self.clone();
-        // Long enough for an invisible frame to reach the screen.
-        glib::timeout_add_local_once(CAPTURE_DELAY, move || {
-            let display = WidgetExt::display(&this.window);
-            let that = this.clone();
-            crate::screen::capture(&display, move |picture| {
-                that.capturing.set(false);
-                that.window.set_opacity(1.0);
-                // Closed in the meantime: nobody is waiting for an answer.
-                if that.window.is_visible() {
-                    done(picture);
+        let card = self.window.child();
+        if let Some(card) = &card {
+            card.set_opacity(0.0);
+        }
+        self.window.add_css_class("capturing");
+        let started = Rc::new(Cell::new(false));
+        let done: Rc<RefCell<Option<PictureDone>>> = Rc::new(RefCell::new(Some(Box::new(done))));
+        let take = {
+            let this = self.clone();
+            let started = started.clone();
+            move || {
+                if started.replace(true) {
+                    return;
                 }
-            });
+                let display = WidgetExt::display(&this.window);
+                let that = this.clone();
+                let card = card.clone();
+                let done = done.clone();
+                crate::screen::capture(&display, move |picture| {
+                    that.capturing.set(false);
+                    that.window.remove_css_class("capturing");
+                    if let Some(card) = &card {
+                        card.set_opacity(1.0);
+                    }
+                    // Closed in the meantime: nobody is waiting for an answer.
+                    if let Some(done) = done.borrow_mut().take() {
+                        if that.window.is_visible() {
+                            done(picture);
+                        }
+                    }
+                });
+            }
+        };
+        // Frames: the first draws the empty card, the next ones start after
+        // the compositor has shown it. Then a moment for its own repaint.
+        let frames = Cell::new(0u32);
+        let after_frames = take.clone();
+        self.window.add_tick_callback(move |_, _| {
+            frames.set(frames.get() + 1);
+            if frames.get() < CAPTURE_FRAMES {
+                return glib::ControlFlow::Continue;
+            }
+            let take = after_frames.clone();
+            glib::timeout_add_local_once(CAPTURE_SETTLE, take);
+            glib::ControlFlow::Break
         });
+        // Without frames (the compositor stopped drawing us), don't wait long.
+        glib::timeout_add_local_once(CAPTURE_DELAY, take);
     }
 
     /// A question that could not be sent, with why.

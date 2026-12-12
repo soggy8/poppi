@@ -225,14 +225,17 @@ refreshes an open launcher. Installed desktop applications are watched via
   Anthropic API get an `image` block, OpenAI-compatible APIs an `image_url`
   data URL. Command backends refuse pictures with a clear message.
 - Screen questions (`screen::wanted`: "my screen", "on screen", "see the
-  screen"…) make the window transparent, ask the screenshot portal
+  screen"…) hide the card, ask the screenshot portal
   (`Screenshot(s parent_window, a{sv} options)`, non-interactive; GNOME
   allows it for host apps without a dialog; without the portal grim,
   gnome-screenshot, spectacle or scrot, whichever works), cut out
   the previous window's frame (`desktop::previous_window`, the topmost other
   window in window-calls' stacking order), scale it to 1568 px at most and
   encode it as JPEG. The portal's file in ~/Pictures is deleted at once.
-  `POPPI_SCREENSHOT_FILE` stands in for the portal in UI tests.
+  `POPPI_SCREENSHOT_FILE` stands in for the portal in UI tests. With the
+  card at opacity 0 GTK has nothing to draw and sends no frame, so the
+  compositor would keep showing the card: while capturing, the window gets
+  an all-but-clear fill (`.capturing`), and the picture waits for frames.
 - Rewrites (`rewrite::parse`) are offered first when text is selected and the
   query is a rewrite verb. The turn carries `replaces`; Enter on its answer
   cleans it (`rewrite::clean`: no fences or quotes the original lacked, the
