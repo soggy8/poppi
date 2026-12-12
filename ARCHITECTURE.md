@@ -14,6 +14,7 @@ poppi_launcher/
 │   │   ├── activate.rs     # Running the selected result
 │   │   ├── chat.rs         # AI conversation lifecycle, streaming, cancellation
 │   │   ├── dictation.rs    # Dictation, wake word handling, hands-free runs
+│   │   ├── height.rs       # Result list height: eased, shrinks after a pause
 │   │   └── smoke.rs        # Scripted UI driver (feature "ui-test" only)
 │   ├── ai/
 │   │   ├── mod.rs          # Session, Event channel, one-shot job runner

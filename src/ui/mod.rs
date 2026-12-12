@@ -8,6 +8,7 @@
 mod activate;
 mod chat;
 mod dictation;
+mod height;
 mod keys;
 #[cfg(feature = "ui-test")]
 mod smoke;
@@ -164,6 +165,12 @@ struct Launcher {
     ai_polling: Cell<bool>,
     /// A picture of the screen is being taken (the window is invisible).
     capturing: Cell<bool>,
+    /// The result list's height, eased as the number of results changes.
+    list_height: RefCell<height::ListHeight>,
+    /// The height the list needs, once the easing is done.
+    list_height_target: Cell<i32>,
+    /// A frame callback is easing the list's height.
+    list_height_ticking: Cell<bool>,
     /// Keep the newest part of the conversation in view as it grows.
     chat_follow: Cell<bool>,
     dictation: RefCell<dictation::Dictation>,
@@ -394,6 +401,9 @@ impl Launcher {
             ai: RefCell::new(None),
             ai_polling: Cell::new(false),
             capturing: Cell::new(false),
+            list_height: RefCell::new(height::ListHeight::new()),
+            list_height_target: Cell::new(0),
+            list_height_ticking: Cell::new(false),
             chat_follow: Cell::new(false),
             dictation: RefCell::new(dictation::Dictation::default()),
             wake: RefCell::new(None),
@@ -783,6 +793,8 @@ impl Launcher {
         self.pause_wake_listener(true);
         self.update_mic_button();
         self.state.borrow_mut().reset_session();
+        // Opening shows the list at its size; only later changes ease.
+        self.list_height.borrow_mut().reset();
         self.history_position.set(None);
         *self.footer_notice.borrow_mut() = None;
         let keep = self.config.borrow().behavior.keep_last_query;
@@ -1623,15 +1635,90 @@ impl Launcher {
         }
 
         let has_results = !results.is_empty();
-        self.divider.set_visible(has_results);
-        self.scrolled.set_visible(has_results);
-        self.scrolled.set_max_content_height(visible_height.max(1));
+        let eased = self.eases_list_height(answer_mode);
+        // Emptied (the query cleared): the list eases away, then hides.
+        let keep = has_results || (eased && self.scrolled.is_visible());
+        self.divider.set_visible(keep);
+        self.scrolled.set_visible(keep);
+        let target = if has_results {
+            visible_height.max(1)
+        } else {
+            0
+        };
+        self.set_list_height(target, eased);
         if !answer_mode {
             self.chat_follow.set(false);
             self.scrolled.vadjustment().set_value(0.0);
         }
         self.update_footer();
         self.resize_window_to_content();
+    }
+
+    /// Whether list height changes ease: in the centred layout, where the
+    /// card grows and shrinks in place, while it is on screen and not in a
+    /// conversation (whose answer grows as it streams in). Top-anchored,
+    /// the window itself would have to resize every frame.
+    fn eases_list_height(&self, answer_mode: bool) -> bool {
+        !answer_mode
+            && !self.config.borrow().behavior.show_most_used
+            && self.window.is_visible()
+            && !self.placing.get()
+    }
+
+    /// The list needs `target` pixels: show them now, or ease towards them.
+    fn set_list_height(self: &Rc<Self>, target: i32, eased: bool) {
+        let now = self
+            .window
+            .frame_clock()
+            .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
+        self.list_height_target.set(target);
+        let (shown, moving) = {
+            let mut height = self.list_height.borrow_mut();
+            if !eased {
+                height.reset();
+            }
+            height.set_target(target, now);
+            height.tick(now)
+        };
+        self.apply_list_height(shown, moving);
+        if moving && !self.list_height_ticking.replace(true) {
+            let weak = Rc::downgrade(self);
+            self.window.add_tick_callback(move |_, clock| {
+                let Some(this) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let (shown, moving) = this.list_height.borrow_mut().tick(clock.frame_time());
+                this.apply_list_height(shown, moving);
+                if moving {
+                    glib::ControlFlow::Continue
+                } else {
+                    this.list_height_ticking.set(false);
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    }
+
+    /// While easing the list is held at `shown`: rows that came are
+    /// revealed as it grows, and a list that lost rows keeps its size for a
+    /// moment. Settled, it takes its natural height again.
+    fn apply_list_height(&self, shown: i32, moving: bool) {
+        let target = self.list_height_target.get();
+        if trace_enabled() {
+            eprintln!("poppi: list height {} of {}", shown, target);
+        }
+        // Minimum first: GTK refuses a maximum below the minimum.
+        self.scrolled.set_min_content_height(-1);
+        if moving {
+            self.scrolled.set_max_content_height(shown.max(0));
+            self.scrolled.set_min_content_height(shown.max(0));
+        } else {
+            self.scrolled.set_max_content_height(target.max(1));
+            if target == 0 {
+                self.divider.set_visible(false);
+                self.scrolled.set_visible(false);
+            }
+        }
     }
 
     fn update_emoji_selection(&self) {
