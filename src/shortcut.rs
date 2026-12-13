@@ -150,6 +150,91 @@ pub fn clashes(accel: &str) -> Vec<String> {
     found
 }
 
+/// Other custom shortcuts on `accel`, as (dconf path, readable label).
+pub fn custom_clashes(accel: &str) -> Vec<(String, String)> {
+    let wanted = normalize(accel);
+    custom_shortcuts()
+        .into_iter()
+        .filter(|c| c.name != OUR_NAME && normalize(&c.binding) == wanted)
+        .map(|c| {
+            let label = if c.name.is_empty() { c.command } else { c.name };
+            (c.path, label)
+        })
+        .collect()
+}
+
+/// Take the keys away from other custom shortcuts. Each keeps its name
+/// and command, so it can be given keys again in GNOME Settings.
+pub fn release(paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        let schema = format!("{}.custom-keybinding:{}", MEDIA_KEYS, path);
+        gsettings(&["set", &schema, "binding", ""])?;
+    }
+    Ok(())
+}
+
+/// Launchers that Poppi replaces, by the program their autostart runs.
+const OTHER_LAUNCHERS: [&str; 5] = ["albert", "ulauncher", "kupfer", "synapse", "cerebro"];
+
+/// The other launcher's program in a desktop entry's `Exec`, if any.
+fn launcher_in_entry(entry: &str) -> Option<&'static str> {
+    let disabled = entry.lines().any(|line| {
+        let line = line.trim().to_lowercase().replace(' ', "");
+        line == "hidden=true" || line == "x-gnome-autostart-enabled=false"
+    });
+    if disabled {
+        return None;
+    }
+    let exec = entry
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Exec="))?;
+    let program = exec
+        .split_whitespace()
+        .next()?
+        .rsplit('/')
+        .next()?
+        .to_lowercase();
+    OTHER_LAUNCHERS.into_iter().find(|name| program == *name)
+}
+
+/// Another launcher started at login from the user's autostart folder:
+/// its entry and program name ("albert").
+pub fn other_launcher_autostart() -> Option<(std::path::PathBuf, &'static str)> {
+    let dir = dirs::config_dir()?.join("autostart");
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "desktop") {
+            return None;
+        }
+        let text = std::fs::read_to_string(&path).ok()?;
+        launcher_in_entry(&text).map(|name| (path, name))
+    })
+}
+
+/// Stop an autostart entry from running at login, the way GNOME's own
+/// tools do: it stays in place, marked hidden, and can be turned back on.
+pub fn disable_autostart_entry(path: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|line| {
+            let key = line.split('=').next().unwrap_or("").trim();
+            key != "Hidden" && key != "X-GNOME-Autostart-enabled"
+        })
+        .map(String::from)
+        .collect();
+    // Keys belong to the [Desktop Entry] group, right after its header.
+    let at = lines
+        .iter()
+        .position(|line| line.trim() == "[Desktop Entry]")
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    lines.insert(at, "X-GNOME-Autostart-enabled=false".to_string());
+    lines.insert(at, "Hidden=true".to_string());
+    crate::utils::write_atomically(path, &(lines.join("\n") + "\n"), None)
+        .map_err(|e| e.to_string())
+}
+
 /// The first free `customN` slot path, given the paths in use.
 fn free_slot(paths: &[String]) -> String {
     (0..)
@@ -189,17 +274,33 @@ pub fn bind(accel: &str, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What the shortcut should run: the plain name when this binary is the
-/// one on `$PATH`, its full path otherwise (e.g. run from a build folder).
+/// What the shortcut and autostart should run: the plain name when this
+/// binary is installed system-wide, its full path otherwise. GNOME runs
+/// both with the session's PATH, which usually lacks ~/.local/bin, so a
+/// bare name installed there would not start.
 pub fn launch_command() -> String {
-    let exe = std::env::current_exe().ok();
-    let on_path = crate::utils::find_in_path("poppi_launcher");
-    match (exe, on_path) {
-        (Some(exe), Some(found)) if found.canonicalize().ok() == exe.canonicalize().ok() => {
-            "poppi_launcher".to_string()
+    let Some(exe) = std::env::current_exe().ok() else {
+        return "poppi_launcher".to_string();
+    };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    command_for(&exe)
+}
+
+fn command_for(exe: &std::path::Path) -> String {
+    const SYSTEM_DIRS: [&str; 4] = ["/usr/bin", "/usr/local/bin", "/bin", "/app/bin"];
+    let system_wide = exe
+        .parent()
+        .is_some_and(|dir| SYSTEM_DIRS.iter().any(|d| dir == std::path::Path::new(d)));
+    if system_wide && exe.file_name().is_some_and(|n| n == "poppi_launcher") {
+        "poppi_launcher".to_string()
+    } else {
+        let path = exe.to_string_lossy();
+        // The shortcut command is split like a shell would; keep spaces.
+        if path.contains(char::is_whitespace) {
+            crate::utils::shell_quote(&path)
+        } else {
+            path.into_owned()
         }
-        (Some(exe), _) => exe.to_string_lossy().into_owned(),
-        _ => "poppi_launcher".to_string(),
     }
 }
 
@@ -278,6 +379,51 @@ org.gnome.shell.keybindings toggle-overview ['<Super>s']";
     }
 
     #[test]
+    fn commands_use_full_paths_outside_system_dirs() {
+        use std::path::Path;
+        assert_eq!(
+            command_for(Path::new("/usr/bin/poppi_launcher")),
+            "poppi_launcher"
+        );
+        assert_eq!(
+            command_for(Path::new("/home/me/.local/bin/poppi_launcher")),
+            "/home/me/.local/bin/poppi_launcher"
+        );
+        assert_eq!(
+            command_for(Path::new("/home/me/my apps/poppi_launcher")),
+            "'/home/me/my apps/poppi_launcher'"
+        );
+    }
+
+    #[test]
+    fn other_launchers_are_found_in_autostart_entries() {
+        let albert = "[Desktop Entry]\nName=Albert\nExec=albert\nType=Application\n";
+        assert_eq!(launcher_in_entry(albert), Some("albert"));
+        assert_eq!(
+            launcher_in_entry("[Desktop Entry]\nExec=/usr/bin/ulauncher --hide-window\n"),
+            Some("ulauncher")
+        );
+        assert_eq!(launcher_in_entry("[Desktop Entry]\nExec=albertine\n"), None);
+        assert_eq!(
+            launcher_in_entry("[Desktop Entry]\nExec=remmina -i\n"),
+            None
+        );
+        assert_eq!(launcher_in_entry(&format!("{}Hidden=true\n", albert)), None);
+
+        let path =
+            std::env::temp_dir().join(format!("poppi-albert-{}.desktop", std::process::id()));
+        std::fs::write(&path, format!("{}X-GNOME-Autostart-enabled=true\n", albert)).unwrap();
+        disable_autostart_entry(&path).unwrap();
+        let disabled = std::fs::read_to_string(&path).unwrap();
+        assert!(disabled.starts_with(
+            "[Desktop Entry]\nHidden=true\nX-GNOME-Autostart-enabled=false\nName=Albert\n"
+        ));
+        assert!(!disabled.contains("enabled=true"));
+        assert_eq!(launcher_in_entry(&disabled), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn new_shortcuts_take_the_first_free_slot() {
         let used = vec![
             format!("{}/custom0/", CUSTOM_BASE),
@@ -305,7 +451,9 @@ mod live_tests {
             "<Control><Alt>p",
         ] {
             println!("{accel}: {:?}", super::clashes(accel));
+            println!("  custom: {:?}", super::custom_clashes(accel));
         }
+        println!("other launcher: {:?}", super::other_launcher_autostart());
         println!("current: {:?}", super::current());
         println!("command: {}", super::launch_command());
     }

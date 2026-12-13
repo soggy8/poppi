@@ -58,6 +58,18 @@ pub struct BehaviorConfig {
     pub max_results: usize,
     /// How many past queries to remember. 0 disables history.
     pub history_size: usize,
+    /// Show the last search again, selected, when the launcher opens
+    /// (typing replaces it; Enter repeats it). Off: it opens empty.
+    pub keep_last_query: bool,
+    /// List the most used apps while the bar is empty. Off: only the bar
+    /// shows until something is typed.
+    pub show_most_used: bool,
+    /// Open on the primary screen. Off: on the screen in use, wherever
+    /// GNOME puts new windows.
+    pub primary_screen: bool,
+    /// Terminal for commands and "Open Terminal Here", e.g. "kitty".
+    /// Empty: $TERMINAL, then the desktop's default.
+    pub terminal: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +89,9 @@ pub struct CalculatorConfig {
     /// Currency conversion downloads exchange rates (ECB, via
     /// frankfurter.dev) at most twice a day.
     pub currency: bool,
+    /// Currency a bare amount ("100 eur") is converted into, e.g. "MKD".
+    /// Empty: the one used where the clock's time zone is.
+    pub home_currency: String,
 }
 
 /// Clipboard history is kept in memory only.
@@ -171,6 +186,9 @@ pub struct FilesConfig {
     pub respect_gitignore: bool,
     /// Directory or file names that are skipped entirely.
     pub exclude: Vec<String>,
+    /// Also list a few files whose names match well under the apps,
+    /// without the `f` prefix.
+    pub in_main_search: bool,
 }
 
 impl Default for ThemeConfig {
@@ -196,6 +214,10 @@ impl Default for BehaviorConfig {
             stay_resident: true,
             max_results: 5,
             history_size: 50,
+            keep_last_query: false,
+            show_most_used: true,
+            primary_screen: false,
+            terminal: String::new(),
         }
     }
 }
@@ -215,6 +237,7 @@ impl Default for CalculatorConfig {
         Self {
             enabled: true,
             currency: true,
+            home_currency: String::new(),
         }
     }
 }
@@ -335,6 +358,7 @@ impl Default for FilesConfig {
             exclude: ["node_modules", "target", "__pycache__", "venv", "snap"]
                 .map(String::from)
                 .to_vec(),
+            in_main_search: true,
         }
     }
 }

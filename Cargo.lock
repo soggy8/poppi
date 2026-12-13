@@ -618,13 +618,15 @@ checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
 
 [[package]]
 name = "poppi_launcher"
-version = "0.3.0"
+version = "0.10.0"
 dependencies = [
  "dirs",
  "emojis",
  "fuzzy-matcher",
  "gtk4",
  "gtk4-layer-shell",
+ "libc",
+ "memchr",
  "serde",
  "serde_json",
  "toml 0.8.23",

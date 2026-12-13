@@ -30,6 +30,7 @@ fn kind(item: &ResultItem) -> &'static str {
         ResultItem::File(_) => "file",
         ResultItem::ContentMatch(_) => "grep",
         ResultItem::Alias { .. } => "alias",
+        ResultItem::Website(_) => "website",
         ResultItem::ScriptRun { .. } => "script",
         ResultItem::ScriptOutput(_) => "script-item",
         ResultItem::ItemAction { .. } => "action",
@@ -37,8 +38,10 @@ fn kind(item: &ResultItem) -> &'static str {
         ResultItem::ClearHistory => "clear-history",
         ResultItem::Clipboard(_) => "clipboard",
         ResultItem::System(_) => "system",
+        ResultItem::Extra(_) => "extra",
         ResultItem::Confirm(_) => "confirm",
         ResultItem::Ask { .. } => "ask",
+        ResultItem::Rewrite { .. } => "rewrite",
         ResultItem::Transcript { .. } => "transcript",
         ResultItem::Settings => "settings",
         ResultItem::Setup => "setup",
@@ -67,6 +70,14 @@ fn perform(launcher: &Rc<Launcher>, step: &str) {
     let press = |key: gdk::Key, modifiers: gdk::ModifierType| {
         launcher.on_key(key, modifiers);
     };
+    if let Some(text) = step
+        .strip_prefix("<select:")
+        .and_then(|r| r.strip_suffix('>'))
+    {
+        // As if this text were selected in another app.
+        launcher.state.borrow_mut().selection = Some(text.to_string());
+        return;
+    }
     if let Some(count) = step
         .strip_prefix("<down:")
         .and_then(|r| r.strip_suffix('>'))
@@ -78,6 +89,9 @@ fn perform(launcher: &Rc<Launcher>, step: &str) {
     }
     match step {
         "<wait>" => {}
+        "<default-model:mock>" => launcher.config.borrow_mut().ai.default = "mock".to_string(),
+        "<hide>" => launcher.dismiss(),
+        "<show>" => launcher.show(),
         "<down>" => press(gdk::Key::Down, none),
         "<up>" => press(gdk::Key::Up, none),
         "<tab>" => press(gdk::Key::Tab, none),
@@ -103,7 +117,22 @@ fn perform(launcher: &Rc<Launcher>, step: &str) {
                 launcher.activate_index(index, true);
             }
         }
-        text => launcher.entry.set_text(text),
+        text => {
+            // Typing on adds letters at the end, as a keystroke does (one
+            // change); anything else replaces the text.
+            let current = launcher.entry.text();
+            match text
+                .strip_prefix(current.as_str())
+                .filter(|_| !current.is_empty())
+            {
+                Some(added) => {
+                    let mut end = -1;
+                    launcher.entry.insert_text(added, &mut end);
+                    launcher.entry.set_position(-1);
+                }
+                None => launcher.entry.set_text(text),
+            }
+        }
     }
 }
 
@@ -119,10 +148,16 @@ fn report(launcher: &Rc<Launcher>, index: usize, step: &str, shots: Option<&str>
                 .last()
                 .map(|turn| {
                     format!(
-                        "{}:{:?}:{}",
+                        "{}:{:?}:{}{}{}",
                         turn.model,
                         turn.status,
-                        turn.text.chars().count()
+                        turn.text.chars().count(),
+                        if turn.picture.is_some() {
+                            ":picture"
+                        } else {
+                            ""
+                        },
+                        if turn.replaces { ":replaces" } else { "" },
                     )
                 })
                 .unwrap_or_else(|| "-".to_string()),
@@ -156,6 +191,16 @@ fn report(launcher: &Rc<Launcher>, index: usize, step: &str, shots: Option<&str>
             super::dictation::Phase::Transcribing => "transcribing",
         },
     );
+    if let Some(turn) = launcher
+        .state
+        .borrow()
+        .chat
+        .last()
+        .filter(|t| t.is_finished())
+    {
+        let start: String = turn.text.chars().take(80).collect();
+        eprintln!("UI-TEST step={} answer={:?}", index, start);
+    }
     if let Some(dir) = shots {
         if launcher.window.is_visible() {
             screenshot(&launcher.window, &format!("{}/step{:02}.png", dir, index));

@@ -3,6 +3,21 @@ use std::process::Command;
 
 pub struct Terminal;
 
+thread_local! {
+    /// The terminal chosen in the config (`behavior.terminal`), if any.
+    static CONFIGURED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Use `terminal` (a command name or path) for commands; empty for automatic.
+pub fn set_configured(terminal: &str) {
+    CONFIGURED.with(|slot| *slot.borrow_mut() = terminal.trim().to_string());
+}
+
+/// Whether the user chose a terminal in the config.
+pub fn is_configured() -> bool {
+    CONFIGURED.with(|slot| !slot.borrow().is_empty())
+}
+
 impl Terminal {
     /// True when the first word of the query is an executable on `$PATH`.
     /// This is a plain file lookup; nothing is executed.
@@ -15,11 +30,19 @@ impl Terminal {
     }
 
     pub fn execute_command(command: &str) -> Result<(), String> {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         // Keep the terminal open so the output can be read.
-        let full_command = format!("{}; echo ''; echo 'Press Enter to close...'; read", command);
+        Self::run_in_terminal(&format!(
+            "{}; echo ''; echo 'Press Enter to close...'; read",
+            command
+        ))
+    }
+
+    /// Run a shell command in a new terminal window, which closes when the
+    /// command ends.
+    pub fn run_in_terminal(command: &str) -> Result<(), String> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
         let terminal = Self::default_terminal()?;
-        let argv = Self::terminal_args(&terminal, &shell, &full_command);
+        let argv = Self::terminal_args(&terminal, &shell, command);
         utils::spawn_detached(Command::new(&terminal).args(argv))
     }
 
@@ -38,6 +61,21 @@ impl Terminal {
     }
 
     fn default_terminal() -> Result<String, String> {
+        // 0. The one chosen in the settings.
+        let configured = CONFIGURED.with(|slot| slot.borrow().clone());
+        if !configured.is_empty() {
+            return if utils::has_command(&configured)
+                || utils::is_executable(std::path::Path::new(&configured))
+            {
+                Ok(configured)
+            } else {
+                Err(format!(
+                    "Terminal \"{}\" from the settings was not found",
+                    configured
+                ))
+            };
+        }
+
         // 1. $TERMINAL (user preference)
         if let Ok(term) = std::env::var("TERMINAL") {
             if utils::has_command(&term) {
@@ -142,6 +180,19 @@ mod tests {
         assert_eq!(
             Terminal::terminal_args("tilix", "/bin/bash", "echo 'hi'"),
             vec!["-e", "/bin/bash -c 'echo '\\''hi'\\'''"]
+        );
+    }
+
+    #[test]
+    fn the_configured_terminal_wins() {
+        set_configured("sh");
+        assert_eq!(Terminal::default_terminal().unwrap(), "sh");
+        set_configured("no-such-terminal-xyz");
+        assert!(Terminal::default_terminal().is_err());
+        set_configured("");
+        assert_ne!(
+            Terminal::default_terminal().ok().as_deref(),
+            Some("no-such-terminal-xyz")
         );
     }
 

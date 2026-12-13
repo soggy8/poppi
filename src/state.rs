@@ -36,6 +36,8 @@ const EMOJI_RECENT: usize = 16;
 pub const RESULT_LIMIT: usize = 50;
 /// The file index is rebuilt in the background when older than this.
 const FILE_INDEX_MAX_AGE: Duration = Duration::from_secs(300);
+/// Files listed under the apps in the main search.
+const MAIN_SEARCH_FILES: usize = 3;
 const MIN_FILE_QUERY: usize = 2;
 const MIN_GREP_QUERY: usize = 3;
 
@@ -60,6 +62,11 @@ pub struct Turn {
     /// Text the question was about (the selection or the clipboard),
     /// sent along with it and with every follow-up.
     pub context: Option<String>,
+    /// A picture of the screen sent with the question.
+    pub picture: Option<ai::Picture>,
+    /// The answer is a new version of the selected text (`context`), to
+    /// paste over it.
+    pub replaces: bool,
 }
 
 impl Turn {
@@ -78,7 +85,8 @@ pub fn chat_history(turns: &[Turn]) -> Vec<ai::Message> {
                 ai::Message::user(&crate::context::attach(
                     &turn.question,
                     turn.context.as_deref(),
-                )),
+                ))
+                .with_picture(turn.picture.clone()),
                 ai::Message::assistant(&turn.text),
             ]
         })
@@ -88,11 +96,16 @@ pub fn chat_history(turns: &[Turn]) -> Vec<ai::Message> {
 #[derive(Clone, Debug)]
 pub enum SecondaryAction {
     LaunchApp(App),
-    OpenFile { file: FileEntry, reveal: bool },
+    OpenFile {
+        file: FileEntry,
+        reveal: bool,
+    },
     OpenTerminalInDir(PathBuf),
     FocusWindow(OpenWindow),
     CloseWindow(OpenWindow),
     CopyText(String),
+    /// End a running app's processes.
+    Quit(Vec<crate::extras::Process>),
     ToggleClipboardPin(String),
     RemoveClipboardEntry(String),
 }
@@ -121,6 +134,9 @@ pub enum ResultItem {
         name: String,
         target: AliasTarget,
     },
+    /// A typed web address (`google.com`, `localhost:3000`), with its
+    /// scheme; Enter opens it in the default browser.
+    Website(String),
     /// An executable action script from `~/.config/poppi_launcher/scripts/`.
     ScriptRun {
         script: Script,
@@ -141,6 +157,8 @@ pub enum ResultItem {
     /// A text from the clipboard history (pinned or transient).
     Clipboard(ClipboardEntry),
     System(SystemAction),
+    /// Media controls, SSH hosts, processes to end.
+    Extra(crate::extras::Extra),
     /// Second step for a system action that has no confirmation of its own.
     Confirm(SystemAction),
     /// Offer to send a question to a model (by name); nothing is sent
@@ -149,6 +167,14 @@ pub enum ResultItem {
         question: String,
         model: String,
         label: String,
+    },
+    /// Rewrite the text selected in another app ("fix", "shorter").
+    Rewrite {
+        rewrite: crate::rewrite::Rewrite,
+        model: String,
+        label: String,
+        /// The selection, shortened to one line.
+        preview: String,
     },
     /// Something the AI proposed that has no row of its own (apps, web
     /// searches, commands and system actions use theirs).
@@ -194,6 +220,8 @@ pub enum Mode {
     Settings,
     Reminders,
     Notes,
+    Ssh,
+    Processes,
 }
 
 impl Mode {
@@ -216,6 +244,8 @@ impl Mode {
             Mode::Settings => "Settings",
             Mode::Reminders => "Reminder",
             Mode::Notes => "Note",
+            Mode::Ssh => "SSH",
+            Mode::Processes => "Kill",
         }
     }
 }
@@ -239,9 +269,11 @@ pub struct Needs {
     /// Run a `list`-mode script `(script, filter)` on a worker thread.
     pub script: Option<(Script, String)>,
     /// Search file contents `(pattern, index)` on worker threads.
-    pub grep: Option<(String, Arc<Vec<FileEntry>>)>,
+    pub grep: Option<(String, Arc<files::FileIndex>)>,
     /// List a directory for path completion on a worker thread.
     pub dir: Option<PathBuf>,
+    /// "kill" is being typed: read the process list ahead of it.
+    pub processes: bool,
 }
 
 struct ActionMenuState {
@@ -252,13 +284,16 @@ struct ActionMenuState {
 /// "open my downloads folder" rather than "find . -name x": a sentence
 /// starting with an everyday verb, without shell syntax.
 fn reads_like_request(query: &str) -> bool {
-    const VERBS: [&str; 10] = [
-        "open", "show", "find", "play", "start", "search", "close", "set", "turn", "what",
+    const VERBS: [&str; 22] = [
+        "open", "show", "find", "play", "start", "search", "close", "set", "turn", "what", "which",
+        "who", "how", "why", "when", "where", "is", "are", "can", "does", "should", "explain",
     ];
     let mut words = query.split_whitespace();
     let first = words.next().unwrap_or("").to_lowercase();
     VERBS.contains(&first.as_str())
-        && !query.contains(['-', '/', '|', '>', '<', '$', '=', '~', '*', '&', ';', '\\', '"', '\''])
+        && !query.contains([
+            '-', '/', '|', '>', '<', '$', '=', '~', '*', '&', ';', '\\', '"', '\'',
+        ])
 }
 
 /// The row for "remind …": the reminder, or how to say when.
@@ -295,15 +330,43 @@ impl LauncherState {
         Some((source, text)).filter(|(_, t)| !t.trim().is_empty())
     }
 
-    /// An offer to ask, saying when a text will be sent along.
+    /// An offer to ask, saying when a text or a picture of the screen will
+    /// be sent along.
     fn ask_row(&self, config: &Config, question: &str, model: &str) -> ResultItem {
         let mut item = ask_item(config, question, model);
-        if let (ResultItem::Ask { label, .. }, Some((source, _))) =
-            (&mut item, self.context_for(question))
-        {
-            *label = format!("{} · {}", label, source.describe());
+        if let ResultItem::Ask { label, .. } = &mut item {
+            if crate::screen::wanted(question) {
+                *label = format!("{} · with a picture of your screen", label);
+            } else if let Some((source, _)) = self.context_for(question) {
+                *label = format!("{} · {}", label, source.describe());
+            }
         }
         item
+    }
+
+    /// The selected text, if it can be rewritten.
+    pub fn rewritable_selection(&self) -> Option<&str> {
+        self.selection
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .filter(|text| text.chars().count() <= crate::rewrite::MAX_CHARS)
+    }
+
+    /// "fix", "shorter", "translate to german" with text selected: an
+    /// offer to rewrite it.
+    fn rewrite_row(&self, config: &Config, query: &str) -> Option<ResultItem> {
+        if !config.ai.enabled {
+            return None;
+        }
+        let selection = self.rewritable_selection()?;
+        let rewrite = crate::rewrite::parse(query)?;
+        let model = config.ai.default.clone();
+        Some(ResultItem::Rewrite {
+            rewrite,
+            label: providers::label(&config.ai, &model),
+            model,
+            preview: crate::rewrite::preview(selection),
+        })
     }
 }
 
@@ -338,7 +401,7 @@ pub struct LauncherState {
     rates: Option<Rates>,
     rates_loading: bool,
     rates_checked: bool,
-    file_index: Option<Arc<Vec<FileEntry>>>,
+    file_index: Option<Arc<files::FileIndex>>,
     file_index_built: Option<Instant>,
     file_index_loading: bool,
     emoji_picker: Option<(String, EmojiPicker)>,
@@ -438,8 +501,8 @@ impl LauncherState {
         &self.matcher
     }
 
-    pub fn set_file_index(&mut self, entries: Vec<FileEntry>) {
-        self.file_index = Some(Arc::new(entries));
+    pub fn set_file_index(&mut self, index: files::FileIndex) {
+        self.file_index = Some(Arc::new(index));
         self.file_index_built = Some(Instant::now());
         self.file_index_loading = false;
         self.grep_cache = None;
@@ -527,6 +590,16 @@ impl LauncherState {
                     "media-playback-start-symbolic",
                     SecondaryAction::LaunchApp(app.clone()),
                 )];
+                let running = crate::extras::app_processes(&app.process_names());
+                if !running.is_empty() {
+                    let pids: Vec<String> = running.iter().map(|p| p.pid.to_string()).collect();
+                    list.push(act(
+                        &format!("Quit {}", app.name),
+                        format!("End process {}", pids.join(", ")),
+                        "process-stop-symbolic",
+                        SecondaryAction::Quit(running),
+                    ));
+                }
                 for extra in self.apps.actions_for(app) {
                     let extra_name = extra.name.clone();
                     list.push(act(
@@ -766,6 +839,7 @@ impl LauncherState {
             aliases: config.aliases.clone(),
             scripts: self.scripts.keywords(),
             models: config.ai.models.keys().cloned().collect(),
+            home_currency: units::home_currency(&config.calculator.home_currency),
         };
 
         // A conversation takes over the bar: whatever is typed next is a
@@ -793,7 +867,8 @@ impl LauncherState {
             return needs;
         }
 
-        let (mode, results) = match query::parse(query, &options) {
+        let (mode, mut results) = match query::parse(query, &options) {
+            Intent::Empty if !config.behavior.show_most_used => (Mode::Empty, Vec::new()),
             Intent::Empty => (
                 Mode::Empty,
                 self.apps
@@ -899,6 +974,35 @@ impl LauncherState {
                 }
             }
             Intent::Terminal(command) => (Mode::Terminal, vec![ResultItem::Terminal(command)]),
+            Intent::Ssh(filter) => {
+                let mut items: Vec<ResultItem> = crate::extras::ssh_results(&filter, RESULT_LIMIT)
+                    .into_iter()
+                    .map(ResultItem::Extra)
+                    .collect();
+                if items.is_empty() {
+                    items.push(ResultItem::Info(
+                        "No SSH hosts yet: type one, like \"ssh user@host\"".to_string(),
+                    ));
+                }
+                self.highlight = filter;
+                (Mode::Ssh, items)
+            }
+            Intent::Kill(filter) => {
+                let mut items: Vec<ResultItem> = crate::extras::kill_results(&filter, RESULT_LIMIT)
+                    .into_iter()
+                    .map(ResultItem::Extra)
+                    .collect();
+                if items.is_empty() {
+                    let message = if filter.trim().is_empty() {
+                        "Type the name of a program to end, or its PID"
+                    } else {
+                        "None of your processes match"
+                    };
+                    items.push(ResultItem::Info(message.to_string()));
+                }
+                self.highlight = filter;
+                (Mode::Processes, items)
+            }
             Intent::Files(filter) => {
                 let stale = self
                     .file_index_built
@@ -958,11 +1062,40 @@ impl LauncherState {
                 (Mode::Script, items)
             }
             Intent::Apps(query) => {
-                let items = self.app_results(&query, config);
+                let typed = query.trim_start();
+                needs.processes = typed.len() >= 2 && "kill".starts_with(&typed.to_lowercase());
+                let mut items = self.app_results(&query, config);
+                let files = self.main_search_files(&query, config, &mut needs);
+                if !files.is_empty() {
+                    // After apps and commands, before the web searches.
+                    let at = items
+                        .iter()
+                        .position(|item| matches!(item, ResultItem::Search { .. }))
+                        .unwrap_or(items.len());
+                    items.splice(at..at, files);
+                }
+                // "google.com", "localhost:3000": open it in the browser.
+                if let Some(web) = crate::weburl::detect(&query) {
+                    let at = if web.sure {
+                        0
+                    } else {
+                        items
+                            .iter()
+                            .position(|item| matches!(item, ResultItem::Search { .. }))
+                            .unwrap_or(items.len())
+                    };
+                    items.insert(at, ResultItem::Website(web.url));
+                }
                 self.highlight = query;
                 (Mode::Apps, items)
             }
         };
+
+        // With text selected, "fix" or "translate to german" means that text.
+        if let Some(rewrite) = self.rewrite_row(config, query) {
+            results.insert(0, rewrite);
+            needs.ai = true;
+        }
 
         self.mode = mode;
         self.results = results;
@@ -1074,6 +1207,48 @@ impl LauncherState {
         }
     }
 
+    /// A few files named like the query, for the main search. Only strong
+    /// name matches (a word of the name starts with it) are shown.
+    fn main_search_files(
+        &mut self,
+        query: &str,
+        config: &Config,
+        needs: &mut Needs,
+    ) -> Vec<ResultItem> {
+        if !config.files.enabled
+            || !config.files.in_main_search
+            || query.trim().chars().count() < MIN_FILE_QUERY.max(3)
+        {
+            return Vec::new();
+        }
+        let stale = self
+            .file_index_built
+            .map(|built| built.elapsed() > FILE_INDEX_MAX_AGE)
+            .unwrap_or(true);
+        if stale && !self.file_index_loading {
+            self.file_index_loading = true;
+            needs.files = true;
+        }
+        let Some(index) = &self.file_index else {
+            return Vec::new();
+        };
+        files::search_matching(query, index, &self.usage, usage::now(), 40, 800)
+            .into_iter()
+            .filter(|entry| entry.suits_main_search(query, &self.usage))
+            .take(MAIN_SEARCH_FILES)
+            .map(ResultItem::File)
+            .collect()
+    }
+
+    /// Start building the file index ahead of the first search.
+    pub fn wants_file_index(&mut self, config: &Config) -> bool {
+        if !config.files.enabled || self.file_index.is_some() || self.file_index_loading {
+            return false;
+        }
+        self.file_index_loading = true;
+        true
+    }
+
     fn file_results(&self, filter: &str) -> Vec<ResultItem> {
         if filter.chars().count() < MIN_FILE_QUERY {
             return vec![ResultItem::Info(format!(
@@ -1089,10 +1264,7 @@ impl LauncherState {
         if found.is_empty() {
             return vec![ResultItem::Info("No matching files".to_string())];
         }
-        found
-            .into_iter()
-            .map(|entry| ResultItem::File(entry.clone()))
-            .collect()
+        found.into_iter().map(ResultItem::File).collect()
     }
 
     fn grep_results(&mut self, pattern: &str, needs: &mut Needs) -> Vec<ResultItem> {
@@ -1238,6 +1410,19 @@ impl LauncherState {
             }
         }
 
+        // "pause", "next": control the media player that is running.
+        // Typing a command's word exactly ("pause") puts it first.
+        let extras = crate::extras::media_results(query)
+            .into_iter()
+            .chain(crate::extras::caffeine_results(query));
+        for (extra, exact) in extras.collect::<Vec<_>>().into_iter().rev() {
+            if exact {
+                items.insert(0, ResultItem::Extra(extra));
+            } else {
+                items.push(ResultItem::Extra(extra));
+            }
+        }
+
         // User scripts whose name or description match appear alongside apps.
         for script in self.scripts.search(&self.matcher, query) {
             items.push(ResultItem::ScriptRun {
@@ -1268,7 +1453,10 @@ impl LauncherState {
         if offer_ai {
             items.push(self.ask_row(config, query.trim(), &config.ai.default));
         }
-        if is_command {
+        // "which knives out is the best" starts with a program's name but
+        // is a sentence: the command comes last, after the searches.
+        let sentence = query.split_whitespace().count() >= 3 && reads_like_request(query);
+        if is_command && !sentence {
             items.push(ResultItem::Terminal(query.to_string()));
         }
         if !had_matches {
@@ -1280,6 +1468,9 @@ impl LauncherState {
                         query: query.to_string(),
                     }),
             );
+        }
+        if is_command && sentence {
+            items.push(ResultItem::Terminal(query.to_string()));
         }
         items
     }
@@ -1297,6 +1488,535 @@ mod tests {
             ClipboardHistory::new(30),
             &Config::default(),
         )
+    }
+
+    /// Shows what the launcher makes of each input, without a window:
+    /// `PROBE='2+2|100 eur|fire' cargo test -- --ignored --nocapture probe_inputs`.
+    #[test]
+    #[ignore]
+    fn probe_inputs() {
+        let mut s = state();
+        let config = Config::default();
+        for q in std::env::var("PROBE").unwrap_or_default().split('|') {
+            s.update(q, &config);
+            let shown: Vec<String> = s
+                .results
+                .iter()
+                .take(3)
+                .map(|r| match r {
+                    ResultItem::Calc { result, .. } => format!("= {}", result),
+                    ResultItem::Info(t) => format!("info {}", t),
+                    ResultItem::Search { engine, .. } => format!("search {:?}", engine),
+                    ResultItem::App(app) => format!("app {}", app.name),
+                    ResultItem::Ask { .. } => "ask".to_string(),
+                    ResultItem::Rewrite { .. } => "rewrite".to_string(),
+                    ResultItem::Website(url) => format!("web {}", url),
+                    ResultItem::Extra(extra) => format!("{} [{}]", extra.title(), extra.subtitle()),
+                    other => format!("{:?}", std::mem::discriminant(other)),
+                })
+                .collect();
+            println!("{:28} {:?} {}", q, s.mode, shown.join(" ; "));
+        }
+    }
+
+    #[test]
+    fn typed_web_addresses_offer_to_open_them() {
+        let mut s = state();
+        let config = Config::default();
+        for (query, url) in [
+            ("google.com", "https://google.com"),
+            ("github.com/foo", "https://github.com/foo"),
+            ("https://example.org/a?b=1", "https://example.org/a?b=1"),
+            ("localhost:3000", "http://localhost:3000"),
+        ] {
+            s.update(query, &config);
+            assert_eq!(s.mode, Mode::Apps, "{}", query);
+            assert!(
+                matches!(&s.results[0], ResultItem::Website(u) if u == url),
+                "{}: {:?}",
+                query,
+                s.results.first().map(std::mem::discriminant)
+            );
+        }
+
+        // An ending that is also a file extension: offered, after the
+        // other matches and before the web searches.
+        s.update("main.rs", &config);
+        let web = s
+            .results
+            .iter()
+            .position(|r| matches!(r, ResultItem::Website(_)))
+            .unwrap();
+        let search = s
+            .results
+            .iter()
+            .position(|r| matches!(r, ResultItem::Search { .. }))
+            .unwrap();
+        assert_eq!(web + 1, search);
+
+        for query in [
+            "node.js",
+            "1.5",
+            "2.5km to m",
+            "python3 -m http.server",
+            "v1.2.3",
+            "firefox",
+        ] {
+            s.update(query, &config);
+            assert!(
+                !s.results
+                    .iter()
+                    .any(|r| matches!(r, ResultItem::Website(_))),
+                "{}",
+                query
+            );
+        }
+    }
+
+    #[test]
+    fn sentences_starting_with_a_program_are_not_commands_first() {
+        let mut s = state();
+        let config = Config::default();
+        if !crate::utils::has_command("which") {
+            return;
+        }
+        s.update("which knives out is the best", &config);
+        assert!(!matches!(s.results[0], ResultItem::Terminal(_)));
+        assert!(matches!(s.results.last(), Some(ResultItem::Terminal(_))));
+        s.update("which python3", &config);
+        assert!(matches!(s.results[0], ResultItem::Terminal(_)));
+    }
+
+    /// Every prefix of many odd inputs goes through the whole pipeline
+    /// without panicking (a panic ends the resident process).
+    #[test]
+    fn odd_input_never_panics() {
+        let mut s = state();
+        let config = Config::default();
+        let seeds = [
+            "2+",
+            "((((",
+            "))))",
+            "2^999999",
+            "0xffffffffffffffffffffffff",
+            "0b",
+            "0x",
+            "0o9",
+            "99999999999999999999999 to hex",
+            "-9223372036854775808 to hex",
+            "255 to bin",
+            "1 << 64",
+            "4102444801",
+            "9999999999",
+            "1000000000",
+            "md5",
+            "sha256 ",
+            "sha1 ünïcødé ✓",
+            "time in",
+            "time in nowhere",
+            "12:00 utc to",
+            "#fff to",
+            "#gggggg",
+            "rgb(999,999,999)",
+            "hsl(-1, 200%, 50%)",
+            "ssh ",
+            "ssh -p",
+            "ssh user@",
+            "kill ",
+            "kill 0",
+            "kill -9",
+            "tr ",
+            "tr to",
+            "tr hello to",
+            "translate x into klingon",
+            "wiki ",
+            "caffeine 99999999999h",
+            "caffeine -5m",
+            "play",
+            "next",
+            "100 eur",
+            "€",
+            "€20",
+            "¥ 5",
+            "1,000,000,000,000,000,000,000 eur",
+            "1.2.3 usd",
+            "fiels",
+            "xyzw",
+            "which knives out is the best",
+            "is",
+            "9999999999999999999999!",
+            "170!",
+            "171!",
+            "-0",
+            "1/0",
+            "0/0",
+            "sqrt(-1)",
+            "ln 0",
+            "log(-5)",
+            "1e999",
+            "1e-999",
+            "2e",
+            ".",
+            "..",
+            "...",
+            "5 . 5",
+            "1,000.5 + 2",
+            "10%%",
+            "% 5",
+            "50% of",
+            "5 km in",
+            "in miles",
+            "5 in in in",
+            "100 f to c to k",
+            "20 usd to",
+            "€",
+            "10 € in $",
+            "0x",
+            "0xg",
+            "0b2",
+            "0o9",
+            "#",
+            "#ff",
+            "#ggg",
+            "rgb(",
+            "rgb(300,300,300)",
+            "hsl(1,2,3",
+            "12:00",
+            "25:61 utc in cet",
+            "now in",
+            "time in mars",
+            "99:99 pm in tokyo",
+            "remind",
+            "remind me",
+            "remind me in",
+            "remind 0m x",
+            "remind 99999999h x",
+            "remind me at 25pm to x",
+            "remind me to",
+            "note",
+            "note  ",
+            "sw",
+            "sw ⌘",
+            "clip",
+            "cb ",
+            "f",
+            "f ",
+            "g ",
+            "~",
+            "~/",
+            "/",
+            "//",
+            "/proc/self/",
+            "~nobody/",
+            ">",
+            "$",
+            "!",
+            "term",
+            "ssh",
+            "ssh -oProxyCommand=x",
+            "ssh 'a",
+            "kill",
+            "kill 0",
+            "kill 99999999999",
+            "kill -9",
+            "md5",
+            "md5 ",
+            "sha256 ü",
+            "tr",
+            "tr  to german",
+            "tr x to",
+            "wiki",
+            "caffeine 0m",
+            "caffeine 99999h",
+            "awake 1.5.5h",
+            "keep",
+            "keep a",
+            "pause",
+            "next",
+            ":",
+            "::",
+            "emoji",
+            "history",
+            "history clear",
+            "?",
+            "??",
+            "a?",
+            "ask",
+            "ai ",
+            "haiku",
+            "haiku ?",
+            "poppi settings",
+            "yt",
+            "gpt ",
+            "ddg",
+            "ŞŞŞ",
+            "ǅ",
+            "İ",
+            "ß",
+            "ﬃ",
+            "🦀",
+            "👨‍👩‍👧‍👦",
+            "e\u{301}",
+            "\u{200b}",
+            "\u{feff}x",
+            "\t",
+            "a\tb",
+            "\n",
+            "\0",
+            "\u{10ffff}",
+            "ab\u{0}cd",
+            "日本語 in english",
+            "1765324800",
+            "4102444800",
+            "0000000000",
+            "-1765324800",
+            "time",
+            "date",
+            "unix",
+            "unix time",
+        ];
+        let long = "x".repeat(5000);
+        let long_math = "1+".repeat(2000) + "1";
+        let nested = "(".repeat(3000) + "1" + &")".repeat(3000);
+        // Long ones (pasted) as a whole; the others as typed.
+        for input in [long, long_math, nested] {
+            s.update(&input, &config);
+        }
+        for input in seeds {
+            let mut typed = String::new();
+            for c in input.chars() {
+                typed.push(c);
+                s.update(&typed, &config);
+            }
+            // And with leading/trailing spaces and upper case.
+            s.update(&format!("  {}  ", input), &config);
+            s.update(&input.to_uppercase(), &config);
+        }
+    }
+
+    /// How long each keystroke takes to resolve with the real apps, file
+    /// index and stores, typed one letter at a time:
+    /// `cargo test --release -- --ignored --nocapture time_typing`.
+    #[test]
+    #[ignore]
+    fn time_typing() {
+        crate::utils::limit_malloc_arenas();
+        let (config, _) = Config::load();
+        let mut s = LauncherState::new(&config);
+        s.apps = AppLauncher::load();
+        s.set_file_index(files::build_index(&config.files));
+        let queries = std::env::var("QUERIES").unwrap_or_else(|_| {
+            "firefox|discord|settings|f readme|f cargo.toml|100 eur|2+2*3|kill zen|:heart|clip|history|~/Doc|fiels".to_string()
+        });
+        let rounds = 20;
+        let mut all = Vec::new();
+        for query in queries.split('|') {
+            let chars: Vec<char> = query.chars().collect();
+            let mut times = vec![Vec::new(); chars.len()];
+            for _ in 0..rounds {
+                for (n, time) in times.iter_mut().enumerate() {
+                    let typed: String = chars[..=n].iter().collect();
+                    let started = Instant::now();
+                    s.update(&typed, &config);
+                    time.push(started.elapsed());
+                }
+            }
+            let medians: Vec<std::time::Duration> = times
+                .iter_mut()
+                .map(|t| {
+                    t.sort();
+                    t[t.len() / 2]
+                })
+                .collect();
+            let worst = medians.iter().max().copied().unwrap_or_default();
+            let total: std::time::Duration = medians.iter().sum();
+            all.extend(medians.iter().copied());
+            println!(
+                "{:16} per key {:>9.2?}  worst {:>9.2?}",
+                query,
+                total / medians.len().max(1) as u32,
+                worst
+            );
+        }
+        all.sort();
+        println!(
+            "all keys: median {:.2?}, p90 {:.2?}, max {:.2?}",
+            all[all.len() / 2],
+            all[all.len() * 9 / 10],
+            all[all.len() - 1]
+        );
+    }
+
+    /// Random queries built from what the parsers react to, through the
+    /// whole pipeline: `FUZZ=200000 cargo test --release -- --ignored
+    /// --nocapture fuzz_queries`. Prints the input before each, so a
+    /// panic shows which one.
+    #[test]
+    #[ignore]
+    fn fuzz_queries() {
+        const TOKENS: &[&str] = &[
+            "1",
+            "0",
+            "-",
+            "+",
+            "*",
+            "/",
+            "^",
+            "%",
+            "!",
+            "(",
+            ")",
+            ".",
+            ",",
+            "=",
+            "?",
+            ">",
+            "<",
+            "~",
+            "~/",
+            "/",
+            "\\",
+            "\"",
+            "'",
+            "#",
+            "$",
+            "€",
+            "£",
+            "¥",
+            " ",
+            " ",
+            " ",
+            " ",
+            "e",
+            "pi",
+            "sqrt",
+            "sin",
+            "log",
+            "x",
+            "in",
+            "to",
+            "as",
+            "->",
+            "km",
+            "m",
+            "mi",
+            "kg",
+            "lb",
+            "c",
+            "f",
+            "k",
+            "eur",
+            "usd",
+            "mkd",
+            "denars",
+            "btc",
+            "gb",
+            "mb",
+            "kb",
+            "h",
+            "min",
+            "s",
+            "ms",
+            "kill",
+            "ssh",
+            "caffeine",
+            "remind",
+            "me",
+            "at",
+            "tomorrow",
+            "pm",
+            "am",
+            "now",
+            "time",
+            "date",
+            "unix",
+            "week",
+            "monday",
+            "next",
+            "hash",
+            "md5",
+            "sha256",
+            "base64",
+            "uuid",
+            "tr",
+            "wiki",
+            "g",
+            "yt",
+            "ddg",
+            "ask",
+            "what",
+            "is",
+            "how",
+            "which",
+            "explain",
+            "this",
+            "play",
+            "pause",
+            "next",
+            "clip",
+            "files",
+            "f",
+            "fi",
+            "Firefox",
+            "日本",
+            "é",
+            "\u{301}",
+            "🙂",
+            "\u{200d}",
+            "\t",
+            "999999999999999999999",
+            "0x1f",
+            "0b101",
+            "1e308",
+            "1e-400",
+            "NaN",
+            "inf",
+            "..",
+            "[[",
+            "]]",
+            ":",
+            ";",
+            "&",
+            "|",
+            "@",
+            "http://",
+            "www.",
+            ".com",
+            "ls",
+            "sudo",
+            "rm",
+            "cd",
+            "python3",
+            "-c",
+        ];
+        let runs: usize = std::env::var("FUZZ")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(20_000);
+        let mut seed: u64 = std::env::var("FUZZ_SEED")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut s = state();
+        let config = Config::default();
+        for _ in 0..runs {
+            let len = 1 + (next() % 7) as usize;
+            let mut query = String::new();
+            for _ in 0..len {
+                query.push_str(TOKENS[(next() % TOKENS.len() as u64) as usize]);
+                if next() % 3 == 0 {
+                    query.push(' ');
+                }
+            }
+            eprintln!("{:?}", query);
+            s.update(&query, &config);
+        }
     }
 
     #[test]
@@ -1491,6 +2211,27 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_bar_can_list_nothing() {
+        let mut s = state();
+        let mut config = Config::default();
+        config.behavior.show_most_used = false;
+        s.update("", &config);
+        assert_eq!(s.mode, Mode::Empty);
+        assert!(s.results.is_empty());
+    }
+
+    #[test]
+    fn typing_kill_reads_processes_ahead() {
+        let mut s = state();
+        let config = Config::default();
+        assert!(!s.update("k", &config).processes);
+        assert!(s.update("ki", &config).processes);
+        assert!(s.update("Kill", &config).processes);
+        assert!(!s.update("kilo", &config).processes);
+        assert!(!s.update("kill zen", &config).processes);
+    }
+
+    #[test]
     fn file_search_requests_the_index_once_and_then_answers() {
         let mut s = state();
         let config = Config::default();
@@ -1591,6 +2332,8 @@ mod tests {
             model: "groq".into(),
             label: "Groq".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         s.update("", &config);
         assert!(matches!(
@@ -1628,6 +2371,61 @@ mod tests {
         );
         assert_eq!(s.context_for("explain this?").unwrap().1, "fn main() {}");
         assert!(s.context_for("capital of France?").is_none());
+    }
+
+    #[test]
+    fn selected_text_can_be_rewritten() {
+        let mut s = state();
+        let config = Config::default();
+        // Nothing selected: "fix" is just a search.
+        s.update("fix", &config);
+        assert!(!s
+            .results
+            .iter()
+            .any(|r| matches!(r, ResultItem::Rewrite { .. })));
+
+        s.selection = Some("teh cat sat on teh mat\n".into());
+        s.update("fix", &config);
+        assert!(matches!(
+            &s.results[0],
+            ResultItem::Rewrite { rewrite, preview, .. }
+                if rewrite.title == "Fix spelling and grammar"
+                    && preview == "“teh cat sat on teh mat”"
+        ));
+        // Still a translation search too, after the rewrite.
+        s.update("translate to german", &config);
+        assert!(matches!(&s.results[0], ResultItem::Rewrite { rewrite, .. }
+            if rewrite.title == "Translate into German"));
+        assert!(s
+            .results
+            .iter()
+            .any(|r| matches!(r, ResultItem::Search { .. })));
+        // Other words are unaffected.
+        s.update("firefox", &config);
+        assert!(!matches!(
+            &s.results.first(),
+            Some(ResultItem::Rewrite { .. })
+        ));
+
+        let mut off = Config::default();
+        off.ai.enabled = false;
+        s.update("fix", &off);
+        assert!(!matches!(
+            &s.results.first(),
+            Some(ResultItem::Rewrite { .. })
+        ));
+    }
+
+    #[test]
+    fn questions_about_the_screen_say_a_picture_goes_along() {
+        let mut s = state();
+        let config = Config::default();
+        s.update("what's this error on my screen?", &config);
+        assert!(matches!(&s.results[0], ResultItem::Ask { label, .. }
+            if label.ends_with("with a picture of your screen")));
+        s.update("how do I turn off the screen?", &config);
+        assert!(matches!(&s.results[0], ResultItem::Ask { label, .. }
+            if !label.contains("picture")));
     }
 
     #[test]
@@ -1678,6 +2476,8 @@ mod tests {
             model: "sonnet".into(),
             label: "Claude Sonnet".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         assert!(s.chat_busy());
         s.chat[0].status = TurnStatus::Done;
@@ -1728,6 +2528,8 @@ mod tests {
             model: "haiku".into(),
             label: "Claude Haiku".into(),
             context: None,
+            picture: None,
+            replaces: false,
         });
         assert!(chat_history(&s.chat).is_empty());
         s.reset_session();

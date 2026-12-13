@@ -9,14 +9,98 @@ pub enum Engine {
     DuckDuckGo,
     Youtube,
     Chatgpt,
+    Wikipedia,
+    Translate,
+}
+
+/// Languages `tr … to <language>` understands, with their codes.
+const LANGUAGES: &[(&str, &str)] = &[
+    ("english", "en"),
+    ("macedonian", "mk"),
+    ("serbian", "sr"),
+    ("croatian", "hr"),
+    ("bosnian", "bs"),
+    ("slovenian", "sl"),
+    ("bulgarian", "bg"),
+    ("albanian", "sq"),
+    ("greek", "el"),
+    ("turkish", "tr"),
+    ("german", "de"),
+    ("french", "fr"),
+    ("spanish", "es"),
+    ("italian", "it"),
+    ("portuguese", "pt"),
+    ("dutch", "nl"),
+    ("polish", "pl"),
+    ("czech", "cs"),
+    ("russian", "ru"),
+    ("ukrainian", "uk"),
+    ("swedish", "sv"),
+    ("norwegian", "no"),
+    ("danish", "da"),
+    ("finnish", "fi"),
+    ("hungarian", "hu"),
+    ("romanian", "ro"),
+    ("chinese", "zh-CN"),
+    ("japanese", "ja"),
+    ("korean", "ko"),
+    ("arabic", "ar"),
+    ("hindi", "hi"),
+];
+
+/// `good morning to german` -> ("good morning", "de"); English by default.
+pub fn translation_target(text: &str) -> (&str, &'static str) {
+    let lower = text.to_lowercase();
+    for separator in [" to ", " in ", " into "] {
+        if let Some(position) = lower.rfind(separator) {
+            let language = lower[position + separator.len()..].trim();
+            let code = LANGUAGES
+                .iter()
+                .find(|(name, code)| *name == language || code.eq_ignore_ascii_case(language))
+                .map(|(_, code)| *code);
+            if let Some(code) = code {
+                let rest = text[..position].trim();
+                if !rest.is_empty() {
+                    return (rest, code);
+                }
+            }
+        }
+    }
+    (text.trim(), "en")
+}
+
+/// A language's lowercase name from its name or code ("de" → "german").
+pub fn language_by_name_or_code(text: &str) -> Option<String> {
+    let text = text.trim().to_lowercase();
+    LANGUAGES
+        .iter()
+        .find(|(name, code)| *name == text || code.eq_ignore_ascii_case(&text))
+        .map(|(name, _)| name.to_string())
+}
+
+pub fn language_name(code: &str) -> String {
+    LANGUAGES
+        .iter()
+        .find(|(_, c)| *c == code)
+        .map(|(name, _)| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_else(|| code.to_string())
 }
 
 impl Engine {
-    pub const ALL: [Engine; 4] = [
+    /// The engines that can be the default search; translation only
+    /// runs with its `tr` prefix.
+    pub const ALL: [Engine; 5] = [
         Engine::Google,
         Engine::DuckDuckGo,
         Engine::Youtube,
         Engine::Chatgpt,
+        Engine::Wikipedia,
     ];
 
     /// The name used in the config file.
@@ -26,6 +110,8 @@ impl Engine {
             Engine::DuckDuckGo => "duckduckgo",
             Engine::Youtube => "youtube",
             Engine::Chatgpt => "chatgpt",
+            Engine::Wikipedia => "wikipedia",
+            Engine::Translate => "translate",
         }
     }
 
@@ -35,6 +121,8 @@ impl Engine {
             Engine::DuckDuckGo => "DuckDuckGo",
             Engine::Youtube => "YouTube",
             Engine::Chatgpt => "ChatGPT",
+            Engine::Wikipedia => "Wikipedia",
+            Engine::Translate => "Google Translate",
         }
     }
 
@@ -47,17 +135,35 @@ impl Engine {
         match self {
             Engine::Youtube => config.youtube_enabled,
             Engine::Chatgpt => config.chatgpt_enabled,
-            Engine::Google | Engine::DuckDuckGo => true,
+            Engine::Google | Engine::DuckDuckGo | Engine::Wikipedia | Engine::Translate => true,
         }
     }
 
     pub fn url(self, query: &str) -> String {
+        if self == Engine::Translate {
+            let (text, target) = translation_target(query);
+            return format!(
+                "https://translate.google.com/?sl=auto&tl={}&text={}&op=translate",
+                target,
+                urlencoding::encode(text)
+            );
+        }
         let q = urlencoding::encode(query);
         match self {
             Engine::Google => format!("https://www.google.com/search?q={}", q),
             Engine::DuckDuckGo => format!("https://duckduckgo.com/?q={}", q),
             Engine::Youtube => format!("https://www.youtube.com/results?search_query={}", q),
             Engine::Chatgpt => format!("https://chatgpt.com/?q={}", q),
+            // Special:Search goes straight to the article when one matches.
+            // Handled above, with the target language.
+            Engine::Translate => format!(
+                "https://translate.google.com/?sl=auto&tl=en&text={}&op=translate",
+                q
+            ),
+            Engine::Wikipedia => format!(
+                "https://en.wikipedia.org/wiki/Special:Search?search={}&go=Go",
+                q
+            ),
         }
     }
 }
@@ -98,6 +204,22 @@ pub fn open_url(url: &str, context: Option<&gio::AppLaunchContext>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translations_take_a_target_language() {
+        assert_eq!(translation_target("good morning"), ("good morning", "en"));
+        assert_eq!(
+            translation_target("good morning to German"),
+            ("good morning", "de")
+        );
+        assert_eq!(translation_target("добро утро in en"), ("добро утро", "en"));
+        assert_eq!(translation_target("go to school"), ("go to school", "en"));
+        assert_eq!(translation_target("thanks to mk"), ("thanks", "mk"));
+        assert_eq!(language_name("mk"), "Macedonian");
+        assert!(Engine::Translate
+            .url("thanks to mk")
+            .ends_with("tl=mk&text=thanks&op=translate"));
+    }
 
     #[test]
     fn urls_carry_the_encoded_query() {

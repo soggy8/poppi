@@ -28,6 +28,84 @@ pub fn evaluate_at(query: &str, now_unix: i64) -> Option<Conversion> {
     convert_color(trimmed)
         .or_else(|| convert_base(trimmed))
         .or_else(|| convert_timezone_at(trimmed, now_unix))
+        .or_else(|| date_and_time(trimmed, now_unix))
+        .or_else(|| checksum(trimmed))
+}
+
+/// `time`, `date`, `unix`, and a Unix timestamp as a local date.
+fn date_and_time(query: &str, now_unix: i64) -> Option<Conversion> {
+    let lower = query.to_lowercase();
+    let local = |unix: i64| {
+        gtk::glib::DateTime::from_unix_local(unix)
+            .ok()
+            .filter(|_| unix >= 0)
+    };
+    let format = |time: &gtk::glib::DateTime, pattern: &str| {
+        time.format(pattern).map(|s| s.to_string()).ok()
+    };
+    let conversion = |expression: String, result: String| Conversion {
+        expression,
+        result,
+        swatch: None,
+    };
+    match lower.as_str() {
+        "time" | "now" | "clock" => {
+            let now = local(now_unix)?;
+            Some(conversion(
+                format(&now, "%A, %-d %B %Y · %Z (UTC%:z)")?,
+                format(&now, "%H:%M:%S")?,
+            ))
+        }
+        "date" | "today" => {
+            let now = local(now_unix)?;
+            Some(conversion(
+                format(&now, "%F · week %V · day %j")?,
+                format(&now, "%A, %-d %B %Y")?,
+            ))
+        }
+        "unix" | "epoch" | "timestamp" | "unix time" => Some(conversion(
+            "Unix time (seconds since 1970)".to_string(),
+            now_unix.to_string(),
+        )),
+        _ => {
+            // A 10-digit number from 2001 to 2100 reads as a Unix timestamp.
+            let value: i64 = query.parse().ok()?;
+            if query.len() != 10 || !(1_000_000_000..=4_102_444_800).contains(&value) {
+                return None;
+            }
+            let time = local(value)?;
+            Some(conversion(
+                format!("Unix time {}", value),
+                format(&time, "%A, %-d %B %Y %H:%M:%S %Z")?,
+            ))
+        }
+    }
+}
+
+/// `md5 text`, `sha1 text`, `sha256 text`, `sha512 text`.
+fn checksum(query: &str) -> Option<Conversion> {
+    use gtk::glib::ChecksumType;
+    let (name, text) = query.split_once(' ')?;
+    let (kind, label) = match name.to_lowercase().as_str() {
+        "md5" => (ChecksumType::Md5, "MD5"),
+        "sha1" => (ChecksumType::Sha1, "SHA-1"),
+        "sha256" => (ChecksumType::Sha256, "SHA-256"),
+        "sha384" => (ChecksumType::Sha384, "SHA-384"),
+        "sha512" => (ChecksumType::Sha512, "SHA-512"),
+        _ => return None,
+    };
+    // Only the separating space is dropped; the rest is hashed as typed.
+    if text.is_empty() {
+        return None;
+    }
+    let hash = gtk::glib::compute_checksum_for_string(kind, text)?;
+    let preview: String = text.chars().take(40).collect();
+    let ellipsis = if text.chars().count() > 40 { "…" } else { "" };
+    Some(Conversion {
+        expression: format!("{} of \"{}{}\"", label, preview, ellipsis),
+        result: hash.to_string(),
+        swatch: None,
+    })
 }
 
 fn split_conversion(input: &str) -> Option<(&str, &str)> {
@@ -814,6 +892,34 @@ pub fn convert_timezone_at(query: &str, now_unix: i64) -> Option<Conversion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_times_and_checksums() {
+        let now = 1_765_324_800; // 2025-12-10 00:00:00 UTC
+        let time = evaluate_at("time", now).unwrap();
+        assert_eq!(time.result.len(), 8);
+        assert!(evaluate_at("date", now)
+            .unwrap()
+            .result
+            .contains("December 2025"));
+        assert_eq!(evaluate_at("unix", now).unwrap().result, "1765324800");
+        assert!(evaluate_at("1765324800", now)
+            .unwrap()
+            .result
+            .contains("2025"));
+        assert!(evaluate_at("123456789", now).is_none());
+        assert!(evaluate_at("0712345678", now).is_none());
+        assert_eq!(
+            evaluate_at("md5 hello", now).unwrap().result,
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        assert_eq!(
+            evaluate_at("sha256 hello", now).unwrap().result,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert!(evaluate_at("md5", now).is_none());
+        assert!(evaluate_at("sha3 hello", now).is_none());
+    }
 
     #[test]
     fn base_conversions_and_prefixed_literals() {

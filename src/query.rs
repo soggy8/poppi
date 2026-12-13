@@ -61,6 +61,10 @@ pub enum Intent {
     },
     /// An explicitly prefixed terminal command, prefix removed.
     Terminal(String),
+    /// `ssh` with an optional host filter.
+    Ssh(String),
+    /// `kill` with a process name or PID.
+    Kill(String),
     Apps(String),
 }
 
@@ -77,6 +81,8 @@ pub struct ParseOptions {
     pub scripts: BTreeSet<String>,
     /// Names of the AI models, each usable as a prefix.
     pub models: BTreeSet<String>,
+    /// ISO code (lowercase) a bare amount like "100 eur" converts into.
+    pub home_currency: String,
 }
 
 impl Default for ParseOptions {
@@ -91,6 +97,7 @@ impl Default for ParseOptions {
             aliases: BTreeMap::new(),
             scripts: BTreeSet::new(),
             models: ["haiku", "sonnet"].map(String::from).into(),
+            home_currency: "usd".to_string(),
         }
     }
 }
@@ -212,11 +219,13 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
         return Intent::Windows(filter.to_string());
     }
 
-    let engines: [(Engine, &[&str], bool); 4] = [
+    let engines: [(Engine, &[&str], bool); 6] = [
         (Engine::Youtube, &["yt", "youtube"], options.youtube),
         (Engine::Chatgpt, &["gpt", "chatgpt"], options.chatgpt),
         (Engine::Google, &["google"], true),
         (Engine::DuckDuckGo, &["ddg"], true),
+        (Engine::Wikipedia, &["wiki", "wp"], true),
+        (Engine::Translate, &["tr", "translate"], true),
     ];
     for (engine, keywords, enabled) in engines {
         if !enabled {
@@ -250,6 +259,13 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
         return Intent::Path(query.to_string());
     }
 
+    if let Some(filter) = strip_keyword(query, "ssh") {
+        return Intent::Ssh(filter.to_string());
+    }
+    if let Some(filter) = strip_keyword(query, "kill") {
+        return Intent::Kill(filter.to_string());
+    }
+
     if let Some(command) = terminal_command(query) {
         return Intent::Terminal(command.to_string());
     }
@@ -263,6 +279,9 @@ pub fn parse(query: &str, options: &ParseOptions) -> Intent {
             };
         }
         if let Some(request) = units::parse(query) {
+            return Intent::Convert(request);
+        }
+        if let Some(request) = units::bare_amount(query, &options.home_currency) {
             return Intent::Convert(request);
         }
     }
@@ -356,6 +375,17 @@ mod tests {
             }
         );
         assert_eq!(p("yt"), Intent::Apps("yt".into()));
+        assert_eq!(
+            p("wiki rust language"),
+            Intent::Search {
+                engine: Engine::Wikipedia,
+                query: "rust language".into()
+            }
+        );
+        assert_eq!(p("ssh"), Intent::Ssh("".into()));
+        assert_eq!(p("ssh pi"), Intent::Ssh("pi".into()));
+        assert_eq!(p("kill fire"), Intent::Kill("fire".into()));
+        assert_eq!(p("killall"), Intent::Apps("killall".into()));
         assert_eq!(p("google"), Intent::Apps("google".into()));
     }
 

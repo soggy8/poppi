@@ -27,10 +27,12 @@ Spotlight's speed, Albert's power-user features and a voice assistant in one bar
 - **🤖 An AI that does things**: end a question with `?`, or just say what you want ("open my downloads folder"). Answers stream in the bar, and anything the AI offers to do (open an app, a file or a site, find files, switch windows, search the web, run a command, set a reminder) appears as a row you run with Enter
 - **🆓 Free by default**: uses [Groq](https://console.groq.com)'s free plan out of the box (about 1,000 questions a day, no credit card); the first-run setup explains it and links to the free key. Or OpenRouter's free models, the Gemini API, Ollama on your own computer, or your Claude Code subscription
 - **🎙️ Voice**: Ctrl+D dictates into the bar with live transcription. Optionally, say **"Poppi, open Firefox"** to do things hands-free. Speech is recognized on your computer by whisper.cpp
-- **📝 "Explain this"**: ask about the text you have selected in any app, or what is on your clipboard
+- **📝 "Explain this", "fix"**: ask about the text you have selected in any app, or have it fixed, shortened or translated and pasted back over the selection with Enter
+- **🖥️ "What's on my screen?"**: ask about the window you were in; a picture of it goes to the AI, only with such a question
 - **⏰ Reminders and notes**: `remind me in 10 minutes to check the oven`, `remind at 15:30 call Ana`, `note buy milk`
 - **🔢 Calculator and conversions**: `2+2`, `sqrt(16)`, `5 km in miles`, `20 usd in eur`, `3pm est in cet`, `#4a9eff`
 - **😀 Emoji, 📋 clipboard history, ⏻ system actions, 💻 terminal commands, 🌐 web search, 🔗 aliases, 🕘 history and 🧩 script extensions**
+- **🧰 Small tools**: media controls (`pause`, `next`), SSH hosts (`ssh pi`), `kill firefox`, `caffeine 1h`, `tr hello to german`, `wiki …`, `time`, `date`, `sha256 …`
 - **🎨 Themes**: dark, light or follow the system, with your own colors; changes apply live
 - **⚡ Instant**: stays resident, so the shortcut opens it immediately
 
@@ -63,7 +65,7 @@ sudo pacman -S gtk4
 | Voice dictation (Ctrl+D) | `pw-record` (PipeWire) or `arecord`, plus [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` | same |
 | Window switcher | [window-calls](https://github.com/ickyicky/window-calls) GNOME extension | `wmctrl` (plus `xprop`) or `xdotool` |
 
-On GNOME Wayland no tool can type into another window, so emojis are copied to the clipboard instead; paste with Ctrl+V.
+On GNOME Wayland no tool can type into another window. There Poppi puts the emoji (or a rewritten text) on the clipboard and presses Ctrl+V with a virtual keyboard (`/dev/uinput`, which systemd gives the logged-in user); without it, paste with Ctrl+V yourself.
 
 ### Build and install
 
@@ -97,7 +99,7 @@ The setup sets this for you on GNOME. Poppi does not grab a global key itself, s
 scripts/setup-gnome-shortcut.sh '<Control>space'
 ```
 
-or add a custom shortcut by hand in Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts with the command `poppi_launcher`.
+or add a custom shortcut by hand in Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts with the command `poppi_launcher`. If it is installed in `~/.local/bin`, give the full path (`/home/you/.local/bin/poppi_launcher`): GNOME runs shortcuts with the session's PATH, which often does not include that folder. The setup and the script do this for you.
 
 ## 🚀 Usage
 
@@ -107,6 +109,9 @@ By default the process keeps running in the background after the window closes, 
 
 ```
 poppi_launcher            show or toggle the launcher
+poppi_launcher --daemon   start in the background without showing it (used at login)
+poppi_launcher --settings open the settings window
+poppi_launcher --setup    open the setup: AI service, shortcut (can take it over from Albert), voice
 poppi_launcher --quit     stop the background instance (do this after installing a new build)
 poppi_launcher --version
 ```
@@ -120,11 +125,11 @@ The chip on the right of the search bar names the mode your text is in, and the 
 | Enter | Run the highlighted item |
 | Alt+1 … Alt+9 | Run the first to ninth result directly |
 | Ctrl+Enter | For a file: open its folder instead |
-| Up / Down, Tab / Shift+Tab | Move through results (the list scrolls) |
+| Up / Down, Tab / Shift+Tab, Ctrl+N / Ctrl+P | Move through results (the list scrolls) |
 | Page Up / Page Down | Move a page at a time |
 | Left / Right | Also move in the emoji grid |
 | Tab | While typing a path: complete it with the highlighted entry |
-| Alt+Up / Alt+Down | Step through past queries |
+| Alt+Up / Alt+Down | Step through past queries (Up alone does it on an empty bar) |
 | Ctrl+Shift+C | In an AI conversation: copy the latest fenced code block |
 | Escape / Ctrl+C | While AI is answering: stop generation without closing |
 | Backspace on an empty bar | Leave an AI conversation |
@@ -136,21 +141,27 @@ The chip on the right of the search bar names the mode your text is in, and the 
 
 1. **Applications** (default): just type. `firefox`, `code`, `vsc` (initials), `frfx` (typo-tolerant)
    - With an empty bar, the apps you use most are listed immediately.
+   - Poppi learns what you pick for what you type: if `te` + Enter is how you open kitty, kitty comes first for `te` and `t` from then on.
    - Installed apps are monitored via GIO so newly installed or removed desktop entries appear automatically.
    - Apps always win over commands with the same name.
+   - One typo is forgiven when nothing else matches: `fiels` finds Files, `dsicord` Discord.
+   - On GNOME, Settings pages are found too: `bluetooth`, `wifi`, `sound`, `displays`, `dark` (Appearance). They come after apps with a similar name.
    - If nothing matches, web searches are offered.
+   - A web address opens in your browser: `github.com/soggy8`, `https://docs.rs/gtk4`, `localhost:3000`. Endings that are also file extensions (`main.rs`, `notes.md`) are offered after the apps and files.
 
 2. **Files**: `f report`, `file annual report`
    - Searches file and folder names under the configured roots (your home directory by default), skipping `.gitignore`-matched clutter by default. Recently modified files and ones you opened from here rank higher. The index is built in parallel on a worker thread, watched for directory changes, and refreshed in the background.
    - Type a path to browse instead: `~/`, `~/Doc`, `/etc/`. Tab completes, Enter opens.
+   - Without the prefix, up to three files are listed under the apps, as in Albert: ones you opened before, and ones near the top of a folder whose names start with what you typed (not folders deep inside an SDK that happen to match). Turn this off in Settings → Features or with `in_main_search = false` under `[files]`.
 
 3. **Window Switcher**: `sw` or `switch`, optionally followed by a filter. `sw kit`
 
-4. **Calculator**: `2+2`, `10*5-3`, `(5+3)*2`, `2^10`, `3x4`, `sqrt(2)`, `max(3, 7)`, `2*pi`
-   - Operators: `+ - * / % ^`, with `x`, `×` and `÷` as aliases
-   - Functions: `sqrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`
+4. **Calculator**: `2+2`, `10*5-3`, `(5+3)*2`, `2^10`, `3x4`, `sqrt(2)`, `max(3, 7)`, `2*pi`, `5!`, `2(3+4)`, `7 mod 3`, `100 + 20%`
+   - Operators: `+ - * / % ^ !` and `mod`, with `x`, `×` and `÷` as aliases; `2pi` and `2(3+4)` multiply
+   - Functions: `sqrt cbrt abs sin cos tan asin acos atan ln log log2 exp floor ceil round min max`, with or without parentheses (`sqrt 16`)
+   - Parentheses still open while you type are closed for the result: `(1+2` shows 3.
    - **Units**: `5 km in miles`, `10 cm to in`, `2 gb in mb`, `90 min in h`, `100 km/h in mph`, `100 f to c`. Length, mass, volume, data, time, speed, area and temperature.
-   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
+   - **Currencies**: `20 usd in eur`, `1000 jpy to gbp`, `1000 denars in euro`. Codes, symbols (`€`, `$`, `£`) and common names work. An amount alone (`100 eur`, `€20`) converts into your currency: the one where your clock's time zone is (Europe/Skopje: MKD), or `home_currency` under `[calculator]`. Currencies held at a fixed rate to the euro that the ECB does not publish (MKD, BAM, BGN, XOF, XAF, …) use that rate. Uses European Central Bank reference rates, downloaded from frankfurter.dev at most twice a day and cached. Turn this off with `currency = false` if you do not want that request made.
 
 5. **Ask AI**: anything ending in `?`, starting with `ask ` or `ai `, or prefixed with a configured model name (`sonnet `, `llama `, `gemini `, `codex `, …). See below.
 
@@ -158,23 +169,32 @@ The chip on the right of the search bar names the mode your text is in, and the 
 
 7. **Clipboard**: `clip`, `cb` or `clipboard`, optionally with a filter. Enter copies the entry again.
    - Kept in memory only, never written to disk.
-   - On GNOME Wayland an application can only read the clipboard while it has focus, so what gets remembered is whatever was on the clipboard each time the launcher was open. On X11 every copy is recorded.
+   - On GNOME Wayland an application can only read the clipboard while it has focus, so what gets remembered is whatever was on the clipboard each time the launcher was open. With the [Clipboard Indicator](https://extensions.gnome.org/extension/779/clipboard-indicator/) extension installed, its history is merged in, so everything you copy shows up. On X11 every copy is recorded.
 
 8. **System**: `lock`, `suspend` (or `sleep`), `log out`, `restart` (or `reboot`), `power off` (or `shutdown`). On GNOME, the ones that end your session show GNOME's own confirmation dialog; elsewhere the launcher asks for a second Enter.
 
 9. **Terminal Commands**: `> ls -la`, `$ git status`, `! htop`, `term cargo build`, `cmd df -h`
-   - Opens your terminal (`$TERMINAL`, then the system default) and keeps it open after the command finishes.
+   - Opens your terminal (the one chosen in settings, else `$TERMINAL`, else the system default) and keeps it open after the command finishes. Apps that run in a terminal (btop, htop) use it too.
    - Without a prefix, a command found on `$PATH` is listed after any matching apps.
 
-10. **Web Search**: `yt rust tutorial`, `gpt explain lifetimes`, `google rust gtk4`, `ddg privacy`
+10. **Web Search**: `yt rust tutorial`, `gpt explain lifetimes`, `google rust gtk4`, `ddg privacy`, `wiki skopje`, `tr good morning to german` (Google Translate; English unless you name a language)
 
-11. **Aliases**: whatever you define in settings or under `[aliases]`. `gh gtk4 rust`
+11. **Media, SSH and processes**
+   - `play`, `pause`, `next`, `prev`: control the music or video that is playing (any MPRIS player: Spotify, browsers, mpv…). The row shows the track.
+   - `ssh`, `ssh pi`: hosts from `~/.ssh/config` and `known_hosts`; Enter connects in your terminal. Any `user@host` can be typed too.
+   - `kill firefox`, `kill 1234`: your own processes by name or PID; Enter ends the one highlighted (SIGTERM).
+   - Or type the app's name and press Ctrl+K: a running app has **Quit**, which ends it (its first process; the rest go with it).
+   - `caffeine`, `caffeine 30m`, `awake 2h`: keep the screen on and the computer from sleeping, until you turn it off (type `caffeine` again) or for that long. It lasts while Poppi runs in the background.
 
-12. **History**: `history` lists past queries (Enter puts one back in the bar), `history yt` filters, `history clear` forgets them. App launches and window switches are not recorded.
+   The calculator also answers `time`, `date`, `unix`, a Unix timestamp (`1765324800`), and `md5 …`, `sha1 …`, `sha256 …`, `sha512 …` hashes of the text after them; Enter copies.
 
-13. **Reminders**: `remind 10m tea`, `remind me in an hour to stretch`, `remind me at 3pm to call Ana`, `remind me to check the oven in 10 minutes`. A desktop notification shows when it is due; `reminders` lists them (Enter cancels one). Reminders are saved, so one that comes due while Poppi is not running shows as missed when it starts.
+12. **Aliases**: whatever you define in settings or under `[aliases]`. `gh gtk4 rust`
 
-14. **Notes**: `note buy milk` adds a timestamped line to `~/Documents/Poppi notes.md`; `note` alone opens the file.
+13. **History**: `history` lists past queries (Enter puts one back in the bar), `history yt` filters, `history clear` forgets them. App launches and window switches are not recorded.
+
+14. **Reminders**: `remind 10m tea`, `remind me in an hour to stretch`, `remind me at 3pm to call Ana`, `remind me to check the oven in 10 minutes`. A desktop notification shows when it is due; `reminders` lists them (Enter cancels one). Reminders are saved, so one that comes due while Poppi is not running shows as missed when it starts.
+
+15. **Notes**: `note buy milk` adds a timestamped line to `~/Documents/Poppi notes.md`; `note` alone opens the file.
 
 15. **Settings and setup**: `settings`, `setup`
 
@@ -225,6 +245,10 @@ Press Enter to send it. The answer streams in place inside the launcher, with pr
 
 **About a text.** Select text in any app, open Poppi and ask about "this": `explain this?`, `translate the selected text to German`, `summarize my clipboard`. The text is sent along only when your question refers to it, and the row says so before you press Enter.
 
+**Rewriting a text.** Select text in any app, open Poppi and type what to do with it: `fix` (spelling and grammar), `shorter`, `longer`, `formal`, `casual`, `improve`, `translate` (into English) or `translate to german`, or anything after `make it` / `rewrite` (`make it a bullet list`, `rewrite as a tweet`). Enter sends it to your default model; Enter again pastes the new version over the selection (Ctrl+Enter copies it instead). Follow-ups such as `even shorter` refine it.
+
+**About the screen.** Ask about "my screen" or what is "on screen": `what's this error on my screen?`, `summarize what's on screen`. On Enter Poppi steps aside, takes a picture of the window you were in (the whole desktop if it can't tell which) and sends it with the question; the row says so first, and a small copy shows in the conversation. Nothing is saved. Needs a model that takes pictures: Claude (CLI or API) or an OpenAI-compatible API model with vision.
+
 After the first answer you are in a conversation: whatever you type next is a follow-up (with or without `?`), and you can switch models mid-conversation by starting a turn with another model's name (e.g. `opus refine that`). Up/Down scroll, `Escape` or `Ctrl+C` stops a streaming answer without closing, Enter on an empty bar copies the latest answer, Backspace on an empty bar goes back to normal search, and closing the launcher ends the conversation.
 
 **Providers.** The setup configures the default; more models can be added in `settings` → **AI models** or under `[ai.models.<name>]`:
@@ -244,7 +268,7 @@ After the first answer you are in a conversation: whatever you type next is a fo
 
 What leaves your computer, and when:
 
-- **Questions to the AI** go to the service you chose (Groq by default) over its API, with the earlier turns of the conversation and, if your question asks about it, your selected text or clipboard. Pick Ollama in the setup to keep everything local.
+- **Questions to the AI** go to the service you chose (Groq by default) over its API, with the earlier turns of the conversation and, if your question asks about it, your selected text, your clipboard or a picture of the window you were in. Pick Ollama in the setup to keep everything local.
 - **Speech** never leaves: dictation and the wake word use whisper.cpp on your computer. Audio is held in memory and dropped once transcribed.
 - **Exchange rates** for currency conversion are downloaded from frankfurter.dev (turn off with `currency = false`).
 - **Nothing else**: no telemetry, no accounts. API keys are kept in the GNOME keyring.
@@ -267,18 +291,23 @@ width = 640                   # px; height follows the results
 
 [behavior]
 close_on_focus_loss = true
+keep_last_query = false       # open with the last search, selected (as Albert does)
+show_most_used = true         # list most-used apps before typing; false: just the bar, centred, growing up and down as results come
+primary_screen = false        # always open on the primary screen (GNOME, needs the window-calls extension); false: the screen in use
 stay_resident = true          # keep running in the background for instant startup
 max_results = 5               # rows visible at once; longer lists scroll
 history_size = 50             # remembered queries, 0 = off
+terminal = ""                 # e.g. "kitty", also for terminal apps (btop, htop); empty: $TERMINAL, then the desktop default
 
 [search]
-default_engine = "google"     # google, duckduckgo, youtube or chatgpt
+default_engine = "google"     # google, duckduckgo, youtube, chatgpt or wikipedia
 youtube_enabled = true
 chatgpt_enabled = true
 
 [calculator]
 enabled = true
 currency = true               # download ECB exchange rates for currency conversion
+home_currency = ""            # for "100 eur" alone, e.g. "MKD"; empty: from the time zone
 
 [ai]
 enabled = true
@@ -322,6 +351,7 @@ max_depth = 6                 # levels below each root
 include_hidden = false
 respect_gitignore = true      # skip paths ignored by .gitignore
 exclude = ["node_modules", "target", "__pycache__", "venv", "snap"]
+in_main_search = true         # also list matching files under the apps
 
 [clipboard]
 enabled = true
@@ -353,6 +383,25 @@ Colors accept anything GTK CSS understands (`#rrggbb`, `rgba(...)`, names).
 **Aliases.** The first word you type is looked up in `[aliases]`. A value starting with `http://` or `https://` is opened in the browser with the rest of your input URL-encoded in place of `{}`, which makes it a custom search engine. Anything else is run as a shell command, with your input inserted (each word quoted) at `{}` or appended. An alias may reuse a built-in keyword such as `yt` to replace it.
 
 **What is stored where.** Query history, launch counts, recent emojis and pending reminders are in `~/.local/state/poppi_launcher/`; exchange rates are cached in `~/.cache/poppi_launcher/`. Set `history_size = 0` to turn history off. Clipboard history is never stored.
+
+### Switching from Albert
+
+In short: `make install`, then `poppi_launcher --setup`. After a later `make install`, the running Poppi switches to the new version by itself the next time it is hidden. The setup sets the shortcut and starts Poppi at login. If Albert has the keys (say Ctrl+Space), the setup offers to take them over (Albert's entry stays in GNOME Settings, without keys) and to stop Albert starting at login. Most Albert plugins have a counterpart: applications, files and paths, calculator and units, currencies, clipboard (with Clipboard Indicator's history), web search, SSH, MPRIS, caffeine, hash, date and time, kill, Wikipedia and translation.
+
+On its first start Poppi also learns from Albert's history (`~/.local/share/albert/albert.db`, read only): every app you launched with Albert counts as launched with Poppi, for what you had typed. If `f` always opened Files in Albert, it does in Poppi from the start. This happens once, while Poppi has no usage data of its own; delete `~/.local/state/poppi_launcher/usage.json` and `picks.json` to forget it.
+
+Differences you may notice:
+
+- Ending an app: type its name, Ctrl+K, **Quit**, or `kill name`. `kill zen` lists the browser's main process first, not one of its tabs, so one Enter ends it.
+- Albert keeps the last search when reopened; Poppi opens empty unless "Open with the last search" is on (Settings → Behavior, `keep_last_query`).
+- An amount alone (`100 eur`) converts into your currency, as qalculate did.
+- Albert's web search keywords: Poppi has `google`, `ddg`, `yt`, `gpt`, `wiki`, `tr`; add others (`gh`, `maps`…) as aliases, e.g. `gh = "https://github.com/search?q={}"` under `[aliases]`.
+
+### When something is slow or wrong
+
+Run it in the foreground with timings: `poppi_launcher --quit; POPPI_TRACE=1 poppi_launcher --daemon`, then open it. Each keystroke logs how long resolving and drawing took, and the start logs how long loading apps and the first frame took.
+
+Poppi draws with GTK's software renderer, which is quickest to start for a window this small and uses the least memory. To try a GPU renderer instead, set `GSK_RENDERER=ngl` (or `vulkan`) in its environment.
 
 ## 📋 Requirements
 

@@ -4,14 +4,14 @@
 //! on stdin, so the key never appears on a command line where other users
 //! could see it. Answers stream back as server-sent events.
 
-use super::{Event, Job, Kind, Message, Outcome, Resolved, Stream};
+use super::{Event, Job, Kind, Message, Outcome, Picture, Resolved, Stream};
 use serde_json::{json, Value};
 use std::process::Command;
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_TOKENS: u32 = 4096;
 
-pub fn job(model: &Resolved, history: &[Message], question: &str) -> Result<Job, String> {
+pub fn job(model: &Resolved, history: &[Message], question: &Message) -> Result<Job, String> {
     let key = model.key.resolve();
     if key.is_none() && model.needs_key {
         let mut ways = vec!["type \"setup\" in Poppi to add one".to_string()];
@@ -50,13 +50,14 @@ pub fn request(
     model: &Resolved,
     key: Option<&str>,
     history: &[Message],
-    question: &str,
+    question: &Message,
 ) -> (String, Vec<(String, String)>, String) {
+    let anthropic = model.kind == Kind::Anthropic;
     let mut messages: Vec<Value> = history
         .iter()
-        .map(|m| json!({ "role": m.role.as_str(), "content": m.content }))
+        .chain(std::iter::once(question))
+        .map(|m| json!({ "role": m.role.as_str(), "content": content(m, anthropic) }))
         .collect();
-    messages.push(json!({ "role": "user", "content": question }));
 
     let mut headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
@@ -112,6 +113,31 @@ pub fn request(
         headers,
         body.to_string(),
     )
+}
+
+/// A message's content: its text, or the picture and the text.
+fn content(message: &Message, anthropic: bool) -> Value {
+    let Some(picture) = &message.picture else {
+        return json!(message.content);
+    };
+    let image = if anthropic {
+        json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": Picture::MEDIA_TYPE,
+                "data": picture.base64(),
+            }
+        })
+    } else {
+        json!({
+            "type": "image_url",
+            "image_url": {
+                "url": format!("data:{};base64,{}", Picture::MEDIA_TYPE, picture.base64())
+            }
+        })
+    };
+    json!([image, { "type": "text", "text": message.content }])
 }
 
 /// A double-quoted value in curl's config syntax.
@@ -443,7 +469,12 @@ mod tests {
     #[test]
     fn request_shapes() {
         let history = [Message::user("a"), Message::assistant("b")];
-        let (url, headers, body) = request(&model("openai"), Some("sk-1"), &history, "c");
+        let (url, headers, body) = request(
+            &model("openai"),
+            Some("sk-1"),
+            &history,
+            &Message::user("c"),
+        );
         assert_eq!(url, "https://api.openai.com/v1/chat/completions");
         assert!(headers.contains(&("Authorization".into(), "Bearer sk-1".into())));
         let body: Value = serde_json::from_str(&body).unwrap();
@@ -451,15 +482,41 @@ mod tests {
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][3]["content"], "c");
 
-        let (url, headers, body) = request(&model("anthropic"), Some("sk-2"), &history, "c");
+        let (url, headers, body) = request(
+            &model("anthropic"),
+            Some("sk-2"),
+            &history,
+            &Message::user("c"),
+        );
         assert_eq!(url, "https://api.anthropic.com/v1/messages");
         assert!(headers.contains(&("x-api-key".into(), "sk-2".into())));
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["system"], "Be brief.");
         assert_eq!(body["messages"].as_array().unwrap().len(), 3);
 
-        let (_, headers, _) = request(&model("ollama"), None, &[], "c");
+        let (_, headers, _) = request(&model("ollama"), None, &[], &Message::user("c"));
         assert!(!headers.iter().any(|(name, _)| name == "Authorization"));
+    }
+
+    #[test]
+    fn pictures_go_in_each_api_format() {
+        let picture = Picture {
+            jpeg: std::sync::Arc::new(b"foo".to_vec()),
+        };
+        let asked = Message::user("what is this?").with_picture(Some(picture));
+        let (_, _, body) = request(&model("anthropic"), Some("k"), &[], &asked);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let parts = &body["messages"][0]["content"];
+        assert_eq!(parts[0]["type"], "image");
+        assert_eq!(parts[0]["source"]["data"], "Zm9v");
+        assert_eq!(parts[0]["source"]["media_type"], "image/jpeg");
+        assert_eq!(parts[1]["text"], "what is this?");
+
+        let (_, _, body) = request(&model("openai"), Some("k"), &[], &asked);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let parts = &body["messages"][1]["content"];
+        assert_eq!(parts[0]["image_url"]["url"], "data:image/jpeg;base64,Zm9v");
+        assert_eq!(parts[1]["text"], "what is this?");
     }
 
     #[test]
@@ -481,7 +538,7 @@ mod tests {
         entry.api_key_env = "POPPI_TEST_UNSET_VARIABLE".into();
         let mut model = resolve_entry("m", &entry, "").unwrap();
         model.key.keyring_id = None;
-        let error = job(&model, &[], "hi").err().unwrap();
+        let error = job(&model, &[], &Message::user("hi")).err().unwrap();
         assert!(error.contains("POPPI_TEST_UNSET_VARIABLE"), "{}", error);
     }
 }

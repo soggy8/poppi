@@ -284,6 +284,26 @@ impl SettingsWindow {
             "Keep running in the background for instant startup",
             current.behavior.stay_resident,
         );
+        let keep_query = check(
+            &main_box,
+            "Open with the last search, selected (as Albert does)",
+            current.behavior.keep_last_query,
+        );
+        let most_used = check(
+            &main_box,
+            "Show most-used apps before typing",
+            current.behavior.show_most_used,
+        );
+        let primary_screen = check(
+            &main_box,
+            "Always open on the primary screen",
+            current.behavior.primary_screen,
+        );
+        let terminal = Entry::new();
+        terminal.set_text(&current.behavior.terminal);
+        terminal.set_placeholder_text(Some("Automatic"));
+        terminal.set_width_chars(20);
+        labelled(&main_box, "Terminal (e.g. kitty)", &terminal);
 
         main_box = page(&stack, "search", "Search");
         let engine_labels: Vec<&str> = Engine::ALL.iter().map(|e| e.label()).collect();
@@ -336,12 +356,26 @@ impl SettingsWindow {
             "Convert currencies (downloads ECB rates from frankfurter.dev)",
             current.calculator.currency,
         );
+        let home_currency = Entry::new();
+        home_currency.set_text(&current.calculator.home_currency);
+        home_currency.set_placeholder_text(Some(&crate::units::home_currency("").to_uppercase()));
+        home_currency.set_width_chars(8);
+        labelled(
+            &main_box,
+            "Your currency, for amounts like \"100 eur\"",
+            &home_currency,
+        );
 
         section(&main_box, "Files");
         let files_enabled = check(
             &main_box,
             "Enable file search (f name)",
             current.files.enabled,
+        );
+        let files_in_main = check(
+            &main_box,
+            "Also show matching files under the apps, without f",
+            current.files.in_main_search,
         );
         let files_hidden = check(
             &main_box,
@@ -420,6 +454,7 @@ impl SettingsWindow {
         open_config.connect_clicked(|button| {
             let uri = gtk::gio::File::for_path(Config::config_path()).uri();
             let context = WidgetExt::display(button).app_launch_context();
+            crate::utils::clean_launch_context(context.upcast_ref());
             if let Err(e) = gtk::gio::AppInfo::launch_default_for_uri(&uri, Some(&context)) {
                 eprintln!("Could not open config file: {}", e);
             }
@@ -511,6 +546,10 @@ impl SettingsWindow {
                 config.behavior.history_size = history_size.value_as_int().max(0) as usize;
                 config.behavior.close_on_focus_loss = focus_loss.is_active();
                 config.behavior.stay_resident = resident.is_active();
+                config.behavior.keep_last_query = keep_query.is_active();
+                config.behavior.show_most_used = most_used.is_active();
+                config.behavior.primary_screen = primary_screen.is_active();
+                config.behavior.terminal = terminal.text().trim().to_string();
                 config.search.default_engine = Engine::ALL
                     .get(default_engine.selected() as usize)
                     .copied()
@@ -530,8 +569,10 @@ impl SettingsWindow {
                 }
                 config.calculator.enabled = calculator.is_active();
                 config.calculator.currency = currency.is_active();
+                config.calculator.home_currency = home_currency.text().trim().to_uppercase();
                 config.files.enabled = files_enabled.is_active();
                 config.files.include_hidden = files_hidden.is_active();
+                config.files.in_main_search = files_in_main.is_active();
                 config.files.respect_gitignore = files_gitignore.is_active();
                 config.clipboard.enabled = clipboard_enabled.is_active();
                 config.voice.enabled = voice_enabled.is_active();

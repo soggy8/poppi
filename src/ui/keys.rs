@@ -2,7 +2,7 @@
 
 use super::Launcher;
 use crate::files;
-use crate::state::{ResultItem, EMOJI_COLUMNS};
+use crate::state::{Mode, ResultItem, EMOJI_COLUMNS};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::rc::Rc;
@@ -84,6 +84,32 @@ impl Launcher {
             }
         }
 
+        // Ctrl+N and Ctrl+P move like Down and Up, as in Emacs and Albert.
+        if ctrl && !alt && !shift && matches!(key, gdk::Key::n | gdk::Key::p) {
+            let delta = if key == gdk::Key::n { 1 } else { -1 };
+            self.move_selection(count, emoji_mode, delta);
+            return glib::Propagation::Stop;
+        }
+
+        // Up on an empty bar, or while stepping through history at the top
+        // of the list, brings back past queries; Alt+Up does it anywhere.
+        let at_top = self
+            .list_box
+            .selected_row()
+            .is_none_or(|row| row.index() == 0);
+        if !alt
+            && !ctrl
+            && !emoji_mode
+            && matches!(key, gdk::Key::Up | gdk::Key::KP_Up)
+            && at_top
+            && (self.entry.text().is_empty() || self.history_position.get().is_some())
+            && !self.state.borrow().in_action_menu()
+            && !self.state.borrow().history.entries().is_empty()
+        {
+            self.recall_history(1);
+            return glib::Propagation::Stop;
+        }
+
         match key {
             gdk::Key::Escape => {
                 if !self.leave_action_menu() && !self.stop_generation() {
@@ -103,6 +129,16 @@ impl Launcher {
                 if let Some(index) = self.selected_index() {
                     self.activate_index(index, true);
                 }
+                glib::Propagation::Stop
+            }
+            gdk::Key::Tab
+                if !modifiers.intersects(gtk::accelerator_get_default_mod_mask())
+                    && self.entry.text().is_empty()
+                    && self.state.borrow().mode == Mode::Empty
+                    && !self.dictating() =>
+            {
+                self.entry.set_text("sw ");
+                self.entry.set_position(-1);
                 glib::Propagation::Stop
             }
             gdk::Key::Tab => {
@@ -200,7 +236,7 @@ impl Launcher {
         true
     }
 
-    fn move_selection(&self, count: usize, emoji_mode: bool, delta: i32) {
+    fn move_selection(self: &Rc<Self>, count: usize, emoji_mode: bool, delta: i32) {
         if emoji_mode {
             self.move_emoji(count, |i, last| {
                 if delta > 0 {
@@ -214,7 +250,7 @@ impl Launcher {
         }
     }
 
-    fn move_emoji(&self, count: usize, step: impl Fn(usize, usize) -> usize) {
+    fn move_emoji(self: &Rc<Self>, count: usize, step: impl Fn(usize, usize) -> usize) {
         if count == 0 {
             return;
         }
@@ -228,7 +264,7 @@ impl Launcher {
         }
     }
 
-    fn move_list(&self, count: usize, delta: i32) {
+    fn move_list(self: &Rc<Self>, count: usize, delta: i32) {
         if count == 0 {
             return;
         }
@@ -238,6 +274,9 @@ impl Launcher {
             None if delta > 0 => 0,
             None => last,
         };
+        // Keep a page of built rows past the selection.
+        let page = self.config.borrow().behavior.max_results;
+        self.extend_rows(target as usize + 1 + super::rows_ahead(page));
         if let Some(row) = self.list_box.row_at_index(target) {
             if row.is_selectable() {
                 self.list_box.select_row(Some(&row));

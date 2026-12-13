@@ -225,6 +225,27 @@ mod tests {
     }
 
     #[test]
+    fn odd_markdown_is_handled() {
+        let inputs = [
+            "**".repeat(3000),
+            "***".repeat(3000),
+            format!("{}x{}", "**".repeat(2000), "**".repeat(2000)),
+            "`".repeat(5001),
+            "*_*_".repeat(2000),
+            "```\n".repeat(1000),
+            "# ".repeat(1000),
+            "- ".repeat(1000),
+            "[a](".repeat(1000),
+            "ü*ß*🦀**".repeat(500),
+        ];
+        for input in &inputs {
+            let _ = to_pango(input);
+            let _ = super::blocks(input);
+            let _ = last_code_block(input);
+        }
+    }
+
+    #[test]
     fn inline_styles() {
         assert_eq!(to_pango("use `tar -xzf` now"), "use <tt>tar -xzf</tt> now");
         assert_eq!(

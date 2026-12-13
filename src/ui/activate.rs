@@ -20,6 +20,13 @@ use std::time::Duration;
 /// Time for focus to return to the previous window before typing an emoji.
 const FOCUS_RETURN_DELAY: Duration = Duration::from_millis(200);
 
+/// Terminals paste with Ctrl+Shift+V; read before the launcher closes.
+fn paste_keys_for_previous_window() -> crate::paste::PasteKeys {
+    crate::desktop::previous_window()
+        .map(|w| crate::paste::PasteKeys::for_class(&w.class))
+        .unwrap_or(crate::paste::PasteKeys::CtrlV)
+}
+
 impl Launcher {
     /// `alternate` is Ctrl+Enter: for files, open the containing folder.
     pub(super) fn activate_index(self: &Rc<Self>, index: usize, alternate: bool) {
@@ -38,8 +45,13 @@ impl Launcher {
                 self.ask(question, model);
                 return;
             }
+            ResultItem::Rewrite { rewrite, model, .. } => {
+                self.rewrite(rewrite, model);
+                return;
+            }
             ResultItem::Transcript { turns, .. } => {
-                // Enter on the conversation copies the latest answer.
+                // Enter on the conversation copies the latest answer, or
+                // pastes a rewritten text over the selection.
                 let Some(last) = turns
                     .iter()
                     .rev()
@@ -48,7 +60,18 @@ impl Launcher {
                     return;
                 };
                 remember = false;
-                self.copy_text(&crate::actions::split(&last.text).0)
+                let answer = crate::actions::split(&last.text).0;
+                if last.replaces {
+                    let original = turns.iter().find_map(|t| t.context.as_deref());
+                    let text = crate::rewrite::clean(&answer, original.unwrap_or(""));
+                    if !alternate {
+                        self.paste_into_previous(text, "Text");
+                        return;
+                    }
+                    self.copy_text(&text)
+                } else {
+                    self.copy_text(&answer)
+                }
             }
             ResultItem::History(past) => {
                 // Bring the query back for editing or another Enter.
@@ -68,6 +91,10 @@ impl Launcher {
                 }
                 self.render();
                 return;
+            }
+            ResultItem::Extra(extra) => {
+                remember = false;
+                extra.run()
             }
             ResultItem::System(action) | ResultItem::Confirm(action) => {
                 remember = false;
@@ -134,7 +161,7 @@ impl Launcher {
                 remember = false;
                 let result = AppLauncher::launch(&app, self.launch_context().as_ref());
                 if result.is_ok() {
-                    self.state.borrow_mut().usage.record(&app.id);
+                    self.state.borrow_mut().usage.record_pick(&query, &app.id);
                 }
                 result
             }
@@ -205,6 +232,10 @@ impl Launcher {
                         let _ = self.state.borrow_mut().close_action_menu();
                         self.copy_text(&text)
                     }
+                    SecondaryAction::Quit(processes) => {
+                        let _ = self.state.borrow_mut().close_action_menu();
+                        crate::extras::terminate_all(&processes)
+                    }
                 }
             }
             ResultItem::Terminal(command) => Terminal::execute_command(&command),
@@ -230,6 +261,7 @@ impl Launcher {
                 result
             }
             ResultItem::Alias { target, .. } => alias::run(&target, self.launch_context().as_ref()),
+            ResultItem::Website(url) => search::open_url(&url, self.launch_context().as_ref()),
         };
 
         match outcome {
@@ -303,12 +335,64 @@ impl Launcher {
     /// Typing tools send keystrokes to whichever window has focus, so the
     /// launcher has to be gone before they run.
     fn insert_emoji_after_dismiss(self: &Rc<Self>, emoji: &'static str) {
+        let keys = paste_keys_for_previous_window();
         // Keep the application alive until the emoji has been delivered.
         let hold = self.app.hold();
         self.dismiss();
+        let this = self.clone();
         glib::timeout_add_local_once(FOCUS_RETURN_DELAY, move || {
-            if let Err(error) = EmojiPicker::insert(emoji) {
-                eprintln!("Could not insert emoji: {}", error);
+            match EmojiPicker::insert(emoji) {
+                Ok(crate::emoji_picker::Inserted::CopiedToClipboard) => {
+                    // GNOME lets no app type into another: paste it.
+                    this.press_paste_or_say(keys, emoji.to_string(), hold);
+                }
+                Ok(_) => drop(hold),
+                Err(error) => {
+                    eprintln!("Could not insert emoji: {}", error);
+                    drop(hold);
+                }
+            }
+        });
+    }
+
+    /// Put `text` on the clipboard, close and paste it into the window the
+    /// launcher was opened over (over its selection, if it has one). Where
+    /// no keys can be pressed it stays on the clipboard, and a
+    /// notification says so. `what` names it there.
+    pub(super) fn paste_into_previous(self: &Rc<Self>, text: String, what: &str) {
+        if let Err(error) = self.copy_text(&text) {
+            self.flash_footer_notice(&error);
+            return;
+        }
+        let keys = paste_keys_for_previous_window();
+        let hold = self.app.hold();
+        self.dismiss();
+        let this = self.clone();
+        let what = what.to_string();
+        glib::timeout_add_local_once(FOCUS_RETURN_DELAY, move || {
+            this.press_paste_or_say(keys, what, hold);
+        });
+    }
+
+    /// Press the paste keys off the main thread; if that fails, say that
+    /// `what` is on the clipboard.
+    fn press_paste_or_say(
+        self: &Rc<Self>,
+        keys: crate::paste::PasteKeys,
+        what: String,
+        hold: gio::ApplicationHoldGuard,
+    ) {
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let pressed = gio::spawn_blocking(move || crate::paste::press_paste(keys)).await;
+            let error = match pressed {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("the paste thread failed".to_string()),
+            };
+            if let Some(error) = error {
+                eprintln!("poppi: could not paste: {}", error);
+                this.notify_transient(&format!("{} copied", what), "Paste it with Ctrl+V");
             }
             drop(hold);
         });
