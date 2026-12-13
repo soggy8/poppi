@@ -41,7 +41,7 @@ bin="$repo/target/debug/poppi_launcher"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 home="$work/home"
-mkdir -p "$work/config/poppi_launcher/scripts" "$work/state/poppi_launcher" "$work/cache" \
+mkdir -p "$work/bin" "$work/config/poppi_launcher/scripts" "$work/state/poppi_launcher" "$work/cache" \
     "$home/Documents/reports" "$home/Pictures"
 touch "$home/Documents/report-2026.pdf" "$home/Documents/reports/annual report.txt" \
     "$home/Pictures/report-cover.png" "$home/deploy.sh"
@@ -54,6 +54,14 @@ cat > "$work/config/poppi_launcher/scripts/greet.sh" <<'SCRIPT'
 printf 'Hello %s\tScript row\n' "${1:-world}"
 SCRIPT
 chmod +x "$work/config/poppi_launcher/scripts/greet.sh"
+# Headless Mutter has no window-calls extension. Supply a window list through
+# the existing Niri backend so the launcher can exercise window filtering.
+cat > "$work/bin/niri" <<'SCRIPT'
+#!/bin/sh
+[ "$*" = 'msg -j windows' ] || exit 1
+echo '[{"id":1,"title":"Terminal","app_id":"kitty"},{"id":2,"title":"Browser","app_id":"zen"}]'
+SCRIPT
+chmod +x "$work/bin/niri"
 [ -n "$shots" ] && mkdir -p "$shots"
 
 cat > "$work/config/poppi_launcher/config.toml" <<CONFIG
@@ -191,6 +199,8 @@ else
         "<backspace>"                        # 56
     )
 fi
+window_shortcut_step=${#steps[@]}
+steps+=("<hide>" "<show>" "<tab>" "sw kitty")
 steps+=("setup" "<enter>" "<wait>" "poppi settings" "<enter>")
 script=$(IFS='|'; echo "${steps[*]}")
 
@@ -201,7 +211,9 @@ mutter --headless --wayland --no-x11 --virtual-monitor 1280x900 \
     --wayland-display poppi-ui-test >"$work/mutter.log" 2>&1 &
 compositor=\$!
 sleep 2
+unset HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 WAYLAND_DISPLAY=poppi-ui-test DISPLAY= GTK_A11Y=none \
+PATH="$work/bin:\$PATH" NIRI_SOCKET="$work/niri.sock" \
 XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
 XDG_DATA_HOME="$work/data" \
 POPPI_UI_RECORDER="head -c 64000 /dev/zero; exec sleep 30" \
@@ -293,6 +305,8 @@ else
     if grep -q '^UI-TEST step=55 answer=".*can.t be sent pictures' "$log"; then echo "ok    a model that can't see pictures says so"
     else echo "FAIL  no clear error for a model without pictures"; failures=$((failures + 1)); fi
 fi
+expect $((window_shortcut_step + 2)) "Tab on opening lists windows" 'query="sw " mode="Windows" results=2 first=window'
+expect $((window_shortcut_step + 3)) "typing after Tab filters windows" 'query="sw kitty" mode="Windows" results=1 first=window'
 expect $((last - 4)) "typing setup offers the setup"      'mode="Apps" results=1 first=setup'
 expect $((last - 3)) "opening the setup hides the launcher" 'visible=false'
 expect $((last - 1)) "settings entry"            'mode="Settings" results=1 first=settings'

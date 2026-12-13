@@ -2,7 +2,7 @@
 
 use super::Launcher;
 use crate::files;
-use crate::state::{ResultItem, EMOJI_COLUMNS};
+use crate::state::{Mode, ResultItem, EMOJI_COLUMNS};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::rc::Rc;
@@ -129,6 +129,16 @@ impl Launcher {
                 if let Some(index) = self.selected_index() {
                     self.activate_index(index, true);
                 }
+                glib::Propagation::Stop
+            }
+            gdk::Key::Tab
+                if !modifiers.intersects(gtk::accelerator_get_default_mod_mask())
+                    && self.entry.text().is_empty()
+                    && self.state.borrow().mode == Mode::Empty
+                    && !self.dictating() =>
+            {
+                self.entry.set_text("sw ");
+                self.entry.set_position(-1);
                 glib::Propagation::Stop
             }
             gdk::Key::Tab => {
